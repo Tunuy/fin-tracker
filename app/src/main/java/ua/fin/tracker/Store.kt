@@ -181,35 +181,70 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 2) {
 
     fun recent(limit: Int): List<Tx> = query("", arrayOf(), limit)
 
+    fun recentBy(source: String, limit: Int): List<Tx> = query("WHERE source=?", arrayOf(source), limit)
+
     fun byCategory(name: String, limit: Int): List<Tx> = query("WHERE category=?", arrayOf(name), limit)
 
     fun get(n: Long): Tx? = query("WHERE rowid=?", arrayOf(n.toString()), 1).firstOrNull()
 
     // ---------- звіти ----------
-    /** (витрати карткою, витрати готівкою, доходи) з початку періоду. */
+    /** (витрати карткою, витрати готівкою, доходи) з початку періоду. Службові записи не враховуються. */
     fun periodTotals(since: Long): Triple<Long, Long, Long> {
         val sql = "SELECT " +
             "COALESCE(SUM(CASE WHEN source='card' AND amount<0 THEN -amount END),0), " +
             "COALESCE(SUM(CASE WHEN source='cash' AND amount<0 THEN -amount END),0), " +
             "COALESCE(SUM(CASE WHEN amount>0 THEN amount END),0) " +
-            "FROM tx WHERE ts>=? AND descr!=?"
-        return readableDatabase.rawQuery(sql, arrayOf(since.toString(), CORRECTION)).use { c ->
+            "FROM tx WHERE ts>=? AND descr!=? AND descr NOT LIKE ?"
+        return readableDatabase.rawQuery(sql, arrayOf(since.toString(), CORRECTION, "$TRANSFER%")).use { c ->
             if (c.moveToFirst()) Triple(c.getLong(0), c.getLong(1), c.getLong(2)) else Triple(0L, 0L, 0L)
         }
     }
 
-    fun categoryTotals(since: Long): List<Pair<String, Long>> {
+    /** Витрати за категоріями. source = "card" / "cash" залишає лише один рахунок. */
+    fun categoryTotals(since: Long, source: String? = null): List<Pair<String, Long>> {
         val out = ArrayList<Pair<String, Long>>()
+        val args = ArrayList<String>()
+        args.add(since.toString())
+        args.add(CORRECTION)
+        args.add("$TRANSFER%")
+        var src = ""
+        if (source != null) {
+            src = " AND source=?"
+            args.add(source)
+        }
         val sql = "SELECT category, SUM(-amount) s FROM tx WHERE ts>=? AND amount<0 AND descr!=? " +
-            "GROUP BY category ORDER BY s DESC"
-        readableDatabase.rawQuery(sql, arrayOf(since.toString(), CORRECTION)).use { c ->
+            "AND descr NOT LIKE ?$src GROUP BY category ORDER BY s DESC"
+        readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext()) out.add(c.getString(0) to c.getLong(1))
         }
         return out
     }
 
+    /** Скільки витрачено з рахунку (card / cash) від початку періоду. */
+    fun spentBy(source: String, since: Long): Long {
+        val sql = "SELECT COALESCE(SUM(-amount),0) FROM tx WHERE source=? AND ts>=? AND amount<0 " +
+            "AND descr!=? AND descr NOT LIKE ?"
+        return readableDatabase.rawQuery(sql, arrayOf(source, since.toString(), CORRECTION, "$TRANSFER%")).use { c ->
+            if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+    }
+
+    /** Скільки операцій рахунку ще без категорії. */
+    fun uncategorizedCount(source: String): Int {
+        val sql = "SELECT COUNT(*) FROM tx WHERE source=? AND category='' AND descr!=? AND descr NOT LIKE ?"
+        return readableDatabase.rawQuery(sql, arrayOf(source, CORRECTION, "$TRANSFER%")).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
     companion object {
         const val CORRECTION = "Корекція готівки"
+
+        /** Переказ готівки на картку: зменшує готівку, але не є витратою й не чіпає баланс картки. */
+        const val TRANSFER = "Переказ на картку"
+
+        /** Службові записи не потрапляють у витрати, доходи й денні підсумки. */
+        fun isInternal(descr: String): Boolean = descr == CORRECTION || descr.startsWith(TRANSFER)
 
         val DEFAULT_ICONS: List<Pair<String, String>> = listOf(
             "їжа" to "🍔",

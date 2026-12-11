@@ -33,6 +33,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import java.util.Calendar
+import java.util.Locale
 
 private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -400,8 +401,9 @@ class MainActivity : Activity() {
     }
 
     private fun updateNav() {
+        val navTab = if (tab == "card" || tab == "cash") "home" else tab
         for ((key, _, _) in navItems) {
-            val on = key == tab
+            val on = key == navTab
             navIcons[key]?.tint = if (on) pal.accent else pal.sub
             navLabels[key]?.setTextColor(if (on) pal.accent else pal.sub)
             navLabels[key]?.setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
@@ -426,8 +428,9 @@ class MainActivity : Activity() {
         content.removeAllViews()
         val isConnected = connected()
         navBox.visibility = if (isConnected) View.VISIBLE else View.GONE
-        fab.visibility = if (isConnected && tab == "home") View.VISIBLE else View.GONE
-        content.setPadding(dp(16), dp(12), dp(16), dp(if (isConnected && tab == "home") 100 else 24))
+        val showFab = isConnected && (tab == "home" || tab == "cash")
+        fab.visibility = if (showFab) View.VISIBLE else View.GONE
+        content.setPadding(dp(16), dp(12), dp(16), dp(if (showFab) 100 else 24))
         if (!isConnected) {
             renderSetup()
             return
@@ -435,6 +438,7 @@ class MainActivity : Activity() {
         updateNav()
         when (tab) {
             "home" -> renderHome()
+            "card", "cash" -> renderAccount(tab)
             "reports" -> renderReports()
             "cats" -> renderCats()
             else -> renderMore()
@@ -592,26 +596,21 @@ class MainActivity : Activity() {
         add(head)
 
         add(heroCard())
+        add(accountCard("card"))
+        add(accountCard("cash"))
         add(safeDayCard())
         if (status.isNotEmpty()) {
             val s = text(status, 13f, false, pal.sub)
             s.setPadding(dp(4), 0, 0, dp(10))
             add(s)
         }
+        val hint = text("Натисни на «Картка» або «Готівка», щоб побачити операції рахунку й розкласти їх по категоріях.", 12f, false, pal.sub)
+        hint.setPadding(dp(4), 0, dp(4), 0)
+        add(hint)
+    }
 
-        val list = store.recent(60)
-        if (list.isEmpty()) {
-            val c = card()
-            c.gravity = Gravity.CENTER_HORIZONTAL
-            c.addView(text("🌱", 34f))
-            val t = text("Поки що немає операцій. Оплати карткою з'являться тут автоматично, а готівку додай кнопкою «+».", 14f, false, pal.sub)
-            t.gravity = Gravity.CENTER
-            t.setPadding(0, dp(8), 0, 0)
-            c.addView(t)
-            add(c)
-            return
-        }
-
+    /** Список операцій, згрупований за днями. */
+    private fun renderTxList(list: List<Tx>) {
         val icons = store.categoryIcons()
         var i = 0
         while (i < list.size) {
@@ -619,7 +618,7 @@ class MainActivity : Activity() {
             var j = i
             var daySpent = 0L
             while (j < list.size && Fmt.dayKey(list[j].ts) == key) {
-                if (list[j].amount < 0 && list[j].descr != Store.CORRECTION) daySpent += -list[j].amount
+                if (list[j].amount < 0 && !Store.isInternal(list[j].descr)) daySpent += -list[j].amount
                 j++
             }
             val h = LinearLayout(this)
@@ -639,6 +638,164 @@ class MainActivity : Activity() {
         add(hint)
     }
 
+    /** Картка рахунку на головній: баланс, витрати за місяць, натискання відкриває рахунок. */
+    private fun accountCard(src: String): View {
+        val isCard = src == "card"
+        val bal = if (isCard) store.cardBalance() else store.cashBalance()
+        val spent = store.spentBy(src, periodStart("month"))
+        val unc = store.uncategorizedCount(src)
+        val c = card()
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+
+        val iv = TextView(this)
+        iv.text = if (isCard) "💳" else "💵"
+        iv.textSize = 22f
+        iv.gravity = Gravity.CENTER
+        iv.background = circle(Themes.withAlpha(pal.accent, 40))
+        row.addView(iv, lp(dp(48), dp(48), 0f, 0, 0, 12, 0))
+
+        val mid = LinearLayout(this)
+        mid.orientation = LinearLayout.VERTICAL
+        mid.addView(text(if (isCard) "Картка" else "Готівка", 16f, true))
+        mid.addView(text("Витрати за місяць: " + Fmt.money(spent), 13f, false, pal.sub))
+        if (unc > 0) mid.addView(text("Без категорії: $unc", 12f, false, pal.orange))
+        row.addView(mid, LinearLayout.LayoutParams(0, WRAP, 1f))
+
+        val right = LinearLayout(this)
+        right.orientation = LinearLayout.VERTICAL
+        right.gravity = Gravity.END
+        right.addView(text(Fmt.money(bal), 17f, true))
+        right.addView(text("›", 22f, false, pal.sub))
+        row.addView(right)
+        c.addView(row)
+        c.setOnClickListener {
+            tab = src
+            render()
+            scroll.post { scroll.scrollTo(0, 0) }
+        }
+        return c
+    }
+
+    /** Екран рахунку: баланс, категорії-папки за місяць і всі операції цього рахунку. */
+    private fun renderAccount(src: String) {
+        val isCard = src == "card"
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val back = TextView(this)
+        back.text = "‹"
+        back.textSize = 28f
+        back.gravity = Gravity.CENTER
+        back.setTextColor(pal.accent)
+        back.background = circle(pal.surface)
+        back.setOnClickListener {
+            tab = "home"
+            render()
+        }
+        head.addView(back, LinearLayout.LayoutParams(dp(44), dp(44)))
+        val title = text(if (isCard) "💳 Картка" else "💵 Готівка", 24f, true)
+        title.setPadding(dp(12), 0, 0, 0)
+        head.addView(title, LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (isCard) {
+            val rb = TextView(this)
+            rb.text = "⟳"
+            rb.textSize = 22f
+            rb.gravity = Gravity.CENTER
+            rb.setTextColor(pal.accent)
+            rb.background = circle(pal.surface)
+            rb.setOnClickListener { refresh(true) }
+            head.addView(rb, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        head.layoutParams = lp(MATCH, WRAP, 0f, 0, 0, 0, 12)
+        add(head)
+
+        val bal = if (isCard) store.cardBalance() else store.cashBalance()
+        val bc = card(18, 16)
+        bc.addView(text("Баланс", 13f, false, pal.sub))
+        bc.addView(text(Fmt.money(bal), 30f, true))
+        if (isCard) {
+            bc.addView(text(store.meta("account_label") ?: "", 13f, false, pal.sub))
+        } else {
+            val br = LinearLayout(this)
+            br.orientation = LinearLayout.HORIZONTAL
+            val b1 = button("Вказати суму", false) { setCashDialog() }
+            b1.layoutParams = lp(0, WRAP, 1f, 0, 8, 6, 0)
+            val b2 = button("Переказ на картку", false) { transferDialog() }
+            b2.layoutParams = lp(0, WRAP, 1f, 6, 8, 0, 0)
+            br.addView(b1)
+            br.addView(b2)
+            bc.addView(br)
+        }
+        add(bc)
+        if (isCard && status.isNotEmpty()) {
+            val s = text(status, 13f, false, pal.sub)
+            s.setPadding(dp(4), 0, 0, dp(10))
+            add(s)
+        }
+
+        val since = periodStart("month")
+        val rows = store.categoryTotals(since, src)
+        val allCats = store.categories()
+        val icons = store.categoryIcons()
+        add(sectionTitle("Категорії · " + Fmt.monthTitle()))
+        if (rows.isEmpty()) {
+            add(text("Цього місяця витрат ще немає.", 14f, false, pal.sub))
+        } else {
+            var total = 0L
+            for (r in rows) total += r.second
+            val cc = card()
+            var n = 0
+            for ((cat, sum) in rows) {
+                val idx = allCats.indexOf(cat)
+                val color = if (cat.isEmpty() || idx < 0) GRAY_SLICE else SLICE[idx % SLICE.size]
+                val name = if (cat.isEmpty()) "Без категорії" else (icons[cat] ?: "") + " " + Fmt.disp(cat)
+                val line = LinearLayout(this)
+                line.orientation = LinearLayout.HORIZONTAL
+                line.setPadding(0, dp(if (n == 0) 2 else 10), 0, dp(4))
+                line.addView(
+                    text(name.trim(), 15f, false, if (cat.isEmpty()) pal.orange else pal.ink),
+                    LinearLayout.LayoutParams(0, WRAP, 1f)
+                )
+                val share = if (total > 0) Math.round(sum.toFloat() * 100f / total.toFloat()) else 0
+                line.addView(text(Fmt.money(sum) + "  " + share + "%", 14f, true))
+                cc.addView(line)
+                val bar = LinearLayout(this)
+                bar.orientation = LinearLayout.HORIZONTAL
+                bar.weightSum = 100f
+                bar.background = shape(pal.line, 4)
+                var pct = if (total > 0) (sum * 100 / total).toInt() else 0
+                if (pct < 3) pct = 3
+                val fill = View(this)
+                fill.background = shape(color, 4)
+                bar.addView(fill, LinearLayout.LayoutParams(0, dp(6), pct.toFloat()))
+                bar.addView(View(this), LinearLayout.LayoutParams(0, dp(6), (100 - pct).toFloat()))
+                cc.addView(bar)
+                n++
+            }
+            add(cc)
+        }
+
+        add(sectionTitle("Операції"))
+        val list = store.recentBy(src, 60)
+        if (list.isEmpty()) {
+            val c = card()
+            c.gravity = Gravity.CENTER_HORIZONTAL
+            c.addView(text("🌱", 34f))
+            val t = text(
+                if (isCard) "Оплати карткою з'являться тут автоматично." else "Готівкових операцій ще немає. Додай першу кнопкою «+».",
+                14f, false, pal.sub
+            )
+            t.gravity = Gravity.CENTER
+            t.setPadding(0, dp(8), 0, 0)
+            c.addView(t)
+            add(c)
+        } else {
+            renderTxList(list)
+        }
+    }
+
     private fun heroCard(): View {
         val cardBal = store.cardBalance()
         val cashBal = store.cashBalance()
@@ -653,27 +810,15 @@ class MainActivity : Activity() {
         c.background = g
         c.layoutParams = lp(MATCH, WRAP, 0f, 0, 0, 0, 12)
 
+        // Загальна сума: усі рахунки, незалежно від категорій
+        val (cardM, cashM, incomeM) = store.periodTotals(periodStart("month"))
         c.addView(text("Загальний баланс", 13f, false, Themes.withAlpha(Color.WHITE, 200)))
         val big = text(Fmt.money(cardBal + cashBal), 34f, true, Color.WHITE)
-        big.setPadding(0, dp(2), 0, dp(12))
+        big.setPadding(0, dp(2), 0, dp(8))
         c.addView(big)
-
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.addView(heroChip("💳 Картка", Fmt.money(cardBal)), lp(0, WRAP, 1f, 0, 0, 6, 0))
-        row.addView(heroChip("💵 Готівка", Fmt.money(cashBal)), lp(0, WRAP, 1f, 6, 0, 0, 0))
-        c.addView(row)
+        c.addView(text("Витрати за місяць: " + Fmt.money(cardM + cashM), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
+        c.addView(text("Доходи за місяць: " + Fmt.money(incomeM), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
         return c
-    }
-
-    private fun heroChip(label: String, value: String): View {
-        val b = LinearLayout(this)
-        b.orientation = LinearLayout.VERTICAL
-        b.setPadding(dp(12), dp(10), dp(12), dp(10))
-        b.background = shape(Themes.withAlpha(Color.WHITE, 40), 16)
-        b.addView(text(label, 12f, false, Themes.withAlpha(Color.WHITE, 210)))
-        b.addView(text(value, 16f, true, Color.WHITE))
-        return b
     }
 
     /** «Безпечний день»: скільки ще можна витратити сьогодні, щоб вкластися в бюджет місяця. */
@@ -781,8 +926,10 @@ class MainActivity : Activity() {
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(0, dp(10), 0, dp(10))
 
+        val isSvc = Store.isInternal(t.descr)
         val ic = icons[t.category] ?: ""
         val emoji = when {
+            isSvc -> "🔁"
             t.category.isNotEmpty() -> if (ic.isNotEmpty()) ic else "🏷"
             t.source == "card" -> "💳"
             else -> "💵"
@@ -791,7 +938,7 @@ class MainActivity : Activity() {
         iconView.text = emoji
         iconView.textSize = 19f
         iconView.gravity = Gravity.CENTER
-        iconView.background = circle(if (t.category.isEmpty()) pal.line else Themes.withAlpha(pal.accent, 40))
+        iconView.background = circle(if (t.category.isEmpty() || isSvc) pal.line else Themes.withAlpha(pal.accent, 40))
         row.addView(iconView, lp(dp(42), dp(42), 0f, 0, 0, 12, 0))
 
         val mid = LinearLayout(this)
@@ -801,18 +948,24 @@ class MainActivity : Activity() {
         title.ellipsize = TextUtils.TruncateAt.END
         mid.addView(title)
         val src = if (t.source == "card") "💳" else "💵"
-        val catLabel = if (t.category.isEmpty()) "Без категорії" else Fmt.disp(t.category)
+        val catLabel = when {
+            isSvc -> "Не враховується у витратах"
+            t.category.isEmpty() -> "Без категорії"
+            else -> Fmt.disp(t.category)
+        }
         mid.addView(
             text(
                 Fmt.hhmm(t.ts) + " " + src + " · " + catLabel, 12f, false,
-                if (t.category.isEmpty()) pal.orange else pal.sub
+                if (t.category.isEmpty() && !isSvc) pal.orange else pal.sub
             )
         )
         row.addView(mid, LinearLayout.LayoutParams(0, WRAP, 1f))
 
         row.addView(text(Fmt.signed(t.amount), 15f, true, if (t.amount > 0) pal.green else pal.ink))
         wrap.addView(row)
-        wrap.setOnClickListener { chooseCategory(t) }
+        wrap.setOnClickListener {
+            if (isSvc) toast("Цей запис не є витратою, категорія не потрібна") else chooseCategory(t)
+        }
         wrap.setOnLongClickListener {
             if (t.source == "cash") confirmDeleteTx(t) else toast("Операції з картки видалити не можна")
             true
@@ -930,6 +1083,51 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** Вибір валюти суми: гривня, долар, євро. */
+    private fun currencyGroup(): RadioGroup {
+        val g = RadioGroup(this)
+        g.orientation = RadioGroup.HORIZONTAL
+        for ((code, label) in listOf("UAH" to "₴ грн", "USD" to "$ дол", "EUR" to "€ євро")) {
+            val r = RadioButton(this)
+            r.text = label
+            r.tag = code
+            r.id = View.generateViewId()
+            r.textSize = 14f
+            r.setTextColor(pal.ink)
+            g.addView(r)
+            if (code == "UAH") r.isChecked = true
+        }
+        return g
+    }
+
+    private fun currencyOf(g: RadioGroup): String =
+        (g.findViewById<RadioButton>(g.checkedRadioButtonId)?.tag as? String) ?: "UAH"
+
+    /**
+     * Переводить суму в копійки. Для $ і € бере курс Monobank (у фоні), потім викликає onDone на UI-потоці.
+     * note - пояснення для опису операції, напр. " (5 $ × 41.50)"; для гривні порожнє.
+     */
+    private fun convert(v: Double, cur: String, onDone: (Long, String) -> Unit) {
+        if (cur == "UAH") {
+            onDone(Math.round(v * 100), "")
+            return
+        }
+        toast("Отримую курс…")
+        Thread {
+            val rate = Rates.get(store, cur)
+            runOnUiThread {
+                if (rate == null) {
+                    toast("Не вдалося отримати курс. Перевір інтернет і спробуй ще раз")
+                } else {
+                    val sym = if (cur == "USD") "$" else "€"
+                    val num = if (v % 1.0 == 0.0) v.toLong().toString() else String.format(Locale.US, "%.2f", v)
+                    val note = " (" + num + " " + sym + " × " + String.format(Locale.US, "%.2f", rate) + ")"
+                    onDone(Math.round(v * rate * 100), note)
+                }
+            }
+        }.start()
+    }
+
     private fun cashDialog() {
         val lay = LinearLayout(this)
         lay.orientation = LinearLayout.VERTICAL
@@ -947,8 +1145,9 @@ class MainActivity : Activity() {
         kind.addView(rInc)
         rExp.isChecked = true
 
+        val cur = currencyGroup()
         val amount = EditText(this)
-        amount.hint = "Сума, ₴"
+        amount.hint = "Сума"
         amount.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         val note = EditText(this)
         note.hint = "Коментар (кава, таксі…)"
@@ -963,6 +1162,7 @@ class MainActivity : Activity() {
         spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
 
         lay.addView(kind)
+        lay.addView(cur)
         lay.addView(amount)
         lay.addView(note)
         lay.addView(text("Категорія", 13f, false, pal.sub))
@@ -976,13 +1176,15 @@ class MainActivity : Activity() {
                 if (v == null || v <= 0.0) {
                     toast("Введи суму")
                 } else {
-                    var kop = Math.round(v * 100)
-                    if (rExp.isChecked) kop = -kop
+                    val expense = rExp.isChecked
                     val pos = spinner.selectedItemPosition
                     val cat = if (pos <= 0) "" else cats[pos - 1]
-                    val descr = note.text.toString().trim().ifEmpty { "Готівка" }
-                    store.addTx("cash-" + System.nanoTime(), System.currentTimeMillis() / 1000, "cash", kop, descr, cat)
-                    render()
+                    val base = note.text.toString().trim().ifEmpty { "Готівка" }
+                    convert(v, currencyOf(cur)) { kop0, n ->
+                        val kop = if (expense) -kop0 else kop0
+                        store.addTx("cash-" + System.nanoTime(), System.currentTimeMillis() / 1000, "cash", kop, base + n, cat)
+                        render()
+                    }
                 }
             }
             .setNegativeButton("Скасувати", null)
@@ -991,10 +1193,13 @@ class MainActivity : Activity() {
 
     private fun setCashDialog() {
         val et = EditText(this)
-        et.hint = "Скільки готівки зараз, ₴"
+        et.hint = "Скільки готівки зараз"
         et.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val cur = currencyGroup()
         val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
         box.setPadding(dp(20), dp(8), dp(20), 0)
+        box.addView(cur)
         box.addView(et, LinearLayout.LayoutParams(MATCH, WRAP))
         dlg()
             .setTitle("Сума готівки")
@@ -1004,14 +1209,59 @@ class MainActivity : Activity() {
                 if (v == null || v < 0.0) {
                     toast("Введи суму")
                 } else {
-                    val diff = Math.round(v * 100) - store.cashBalance()
-                    if (diff != 0L) {
-                        store.addTx(
-                            "cash-" + System.nanoTime(), System.currentTimeMillis() / 1000,
-                            "cash", diff, Store.CORRECTION, ""
-                        )
+                    convert(v, currencyOf(cur)) { kop, _ ->
+                        val diff = kop - store.cashBalance()
+                        if (diff != 0L) {
+                            store.addTx(
+                                "cash-" + System.nanoTime(), System.currentTimeMillis() / 1000,
+                                "cash", diff, Store.CORRECTION, ""
+                            )
+                        }
+                        render()
                     }
-                    render()
+                }
+            }
+            .setNegativeButton("Скасувати", null)
+            .show()
+    }
+
+    /**
+     * Переказ готівки на картку: віднімає суму від готівки.
+     * Баланс картки не змінюється (його підтягує Monobank), а сам запис не рахується витратою.
+     */
+    private fun transferDialog() {
+        val et = EditText(this)
+        et.hint = "Сума переказу"
+        et.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val cur = currencyGroup()
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(8), dp(20), 0)
+        box.addView(cur)
+        box.addView(et, LinearLayout.LayoutParams(MATCH, WRAP))
+        val hint = text("Готівка зменшиться на цю суму. Баланс картки застосунок не чіпає, а запис не вважається витратою.", 12f, false, pal.sub)
+        hint.setPadding(0, dp(6), 0, 0)
+        box.addView(hint)
+        dlg()
+            .setTitle("Переказ готівки на картку")
+            .setView(box)
+            .setPositiveButton("Переказати") { _, _ ->
+                val v = et.text.toString().replace(',', '.').trim().toDoubleOrNull()
+                if (v == null || v <= 0.0) {
+                    toast("Введи суму")
+                } else {
+                    convert(v, currencyOf(cur)) { kop, n ->
+                        if (kop > store.cashBalance()) {
+                            toast("Недостатньо готівки: є " + Fmt.money(store.cashBalance()))
+                        } else {
+                            store.addTx(
+                                "cash-" + System.nanoTime(), System.currentTimeMillis() / 1000,
+                                "cash", -kop, Store.TRANSFER + n, ""
+                            )
+                            toast("Переказано " + Fmt.money(kop))
+                            render()
+                        }
+                    }
                 }
             }
             .setNegativeButton("Скасувати", null)
