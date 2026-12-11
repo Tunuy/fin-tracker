@@ -1,0 +1,203 @@
+package ua.fin.tracker
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+class Tx(
+    val n: Long,
+    val id: String,
+    val ts: Long,
+    val source: String,
+    val amount: Long,
+    val descr: String,
+    val category: String
+)
+
+/** Уся локальна база: операції, категорії, правила, налаштування. Суми - в копійках. */
+class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE tx(id TEXT PRIMARY KEY, ts INTEGER NOT NULL, source TEXT NOT NULL, " +
+                "amount INTEGER NOT NULL, descr TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '')"
+        )
+        db.execSQL("CREATE TABLE categories(name TEXT PRIMARY KEY)")
+        db.execSQL("CREATE TABLE rules(kw TEXT PRIMARY KEY, category TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+        for (name in listOf("їжа", "транспорт", "розваги", "покупки", "здоров'я", "інше")) {
+            db.execSQL("INSERT INTO categories(name) VALUES(?)", arrayOf<Any?>(name))
+        }
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+
+    // ---------- налаштування ----------
+    fun meta(k: String): String? {
+        return readableDatabase.rawQuery("SELECT v FROM meta WHERE k=?", arrayOf(k)).use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }
+
+    fun setMeta(k: String, v: String?) {
+        if (v == null) {
+            writableDatabase.execSQL("DELETE FROM meta WHERE k=?", arrayOf<Any?>(k))
+        } else {
+            writableDatabase.execSQL("INSERT OR REPLACE INTO meta(k,v) VALUES(?,?)", arrayOf<Any?>(k, v))
+        }
+    }
+
+    fun cardBalance(): Long = meta("card_balance")?.toLongOrNull() ?: 0L
+
+    fun cashBalance(): Long {
+        return readableDatabase.rawQuery("SELECT COALESCE(SUM(amount),0) FROM tx WHERE source='cash'", null).use { c ->
+            if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+    }
+
+    // ---------- категорії ----------
+    fun categories(): List<String> {
+        val out = ArrayList<String>()
+        readableDatabase.rawQuery("SELECT name FROM categories ORDER BY name", null).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0))
+        }
+        return out
+    }
+
+    fun addCategory(name: String) {
+        writableDatabase.execSQL("INSERT OR IGNORE INTO categories(name) VALUES(?)", arrayOf<Any?>(name))
+    }
+
+    fun deleteCategory(name: String) {
+        val db = writableDatabase
+        db.execSQL("DELETE FROM categories WHERE name=?", arrayOf<Any?>(name))
+        db.execSQL("UPDATE tx SET category='' WHERE category=?", arrayOf<Any?>(name))
+        db.execSQL("DELETE FROM rules WHERE category=?", arrayOf<Any?>(name))
+    }
+
+    // ---------- правила (слово в описі -> категорія) ----------
+    fun rules(): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        readableDatabase.rawQuery("SELECT kw, category FROM rules ORDER BY category, kw", null).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0) to c.getString(1))
+        }
+        return out
+    }
+
+    fun autoCategory(descr: String): String {
+        val d = descr.lowercase()
+        readableDatabase.rawQuery("SELECT kw, category FROM rules ORDER BY length(kw) DESC", null).use { c ->
+            while (c.moveToNext()) {
+                if (d.contains(c.getString(0))) return c.getString(1)
+            }
+        }
+        return ""
+    }
+
+    /** Додає правило й застосовує його до вже наявних операцій без категорії. */
+    fun addRule(kw: String, category: String) {
+        val k = kw.trim().lowercase()
+        if (k.isEmpty()) return
+        addCategory(category)
+        writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO rules(kw,category) VALUES(?,?)", arrayOf<Any?>(k, category)
+        )
+        val hit = ArrayList<Long>()
+        readableDatabase.rawQuery("SELECT rowid, descr FROM tx WHERE category=''", null).use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(1).lowercase().contains(k)) hit.add(c.getLong(0))
+            }
+        }
+        for (n in hit) setCategory(n, category)
+    }
+
+    fun deleteRule(kw: String) {
+        writableDatabase.execSQL("DELETE FROM rules WHERE kw=?", arrayOf<Any?>(kw))
+    }
+
+    // ---------- операції ----------
+    /** Повертає номер запису або -1, якщо така операція вже є. */
+    fun addTx(id: String, ts: Long, source: String, amount: Long, descr: String, category: String): Long {
+        var cat = category.trim().lowercase()
+        if (cat.isEmpty()) cat = autoCategory(descr)
+        if (cat.isNotEmpty()) addCategory(cat)
+        val cv = ContentValues()
+        cv.put("id", id)
+        cv.put("ts", ts)
+        cv.put("source", source)
+        cv.put("amount", amount)
+        cv.put("descr", descr)
+        cv.put("category", cat)
+        return writableDatabase.insertWithOnConflict("tx", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    fun setCategory(n: Long, category: String) {
+        val cat = category.trim().lowercase()
+        if (cat.isNotEmpty()) addCategory(cat)
+        writableDatabase.execSQL("UPDATE tx SET category=? WHERE rowid=?", arrayOf<Any?>(cat, n))
+    }
+
+    fun deleteTx(n: Long) {
+        writableDatabase.execSQL("DELETE FROM tx WHERE rowid=?", arrayOf<Any?>(n))
+    }
+
+    private fun query(where: String, args: Array<String>, limit: Int): List<Tx> {
+        val out = ArrayList<Tx>()
+        val sql = "SELECT rowid, id, ts, source, amount, descr, category FROM tx $where " +
+            "ORDER BY ts DESC, rowid DESC LIMIT $limit"
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    Tx(
+                        c.getLong(0), c.getString(1), c.getLong(2), c.getString(3),
+                        c.getLong(4), c.getString(5), c.getString(6)
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun recent(limit: Int): List<Tx> = query("", arrayOf(), limit)
+
+    fun byCategory(name: String, limit: Int): List<Tx> = query("WHERE category=?", arrayOf(name), limit)
+
+    fun get(n: Long): Tx? = query("WHERE rowid=?", arrayOf(n.toString()), 1).firstOrNull()
+
+    // ---------- звіти ----------
+    /** (витрати карткою, витрати готівкою, доходи) з початку періоду. */
+    fun periodTotals(since: Long): Triple<Long, Long, Long> {
+        val sql = "SELECT " +
+            "COALESCE(SUM(CASE WHEN source='card' AND amount<0 THEN -amount END),0), " +
+            "COALESCE(SUM(CASE WHEN source='cash' AND amount<0 THEN -amount END),0), " +
+            "COALESCE(SUM(CASE WHEN amount>0 THEN amount END),0) " +
+            "FROM tx WHERE ts>=? AND descr!=?"
+        return readableDatabase.rawQuery(sql, arrayOf(since.toString(), CORRECTION)).use { c ->
+            if (c.moveToFirst()) Triple(c.getLong(0), c.getLong(1), c.getLong(2)) else Triple(0L, 0L, 0L)
+        }
+    }
+
+    fun categoryTotals(since: Long): List<Pair<String, Long>> {
+        val out = ArrayList<Pair<String, Long>>()
+        val sql = "SELECT category, SUM(-amount) s FROM tx WHERE ts>=? AND amount<0 AND descr!=? " +
+            "GROUP BY category ORDER BY s DESC"
+        readableDatabase.rawQuery(sql, arrayOf(since.toString(), CORRECTION)).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0) to c.getLong(1))
+        }
+        return out
+    }
+
+    companion object {
+        const val CORRECTION = "Корекція готівки"
+
+        @Volatile
+        private var inst: Store? = null
+
+        fun get(ctx: Context): Store {
+            return inst ?: synchronized(this) {
+                inst ?: Store(ctx.applicationContext).also { inst = it }
+            }
+        }
+    }
+}
