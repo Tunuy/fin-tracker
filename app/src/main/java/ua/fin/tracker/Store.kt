@@ -5,6 +5,15 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
+/** Додатковий рахунок усередині картки чи готівки (наприклад, «Відкладення»). Сума в копійках. */
+class Sub(
+    val id: Long,
+    val parent: String,
+    val name: String,
+    val icon: String,
+    val amount: Long
+)
+
 class Tx(
     val n: Long,
     val id: String,
@@ -16,7 +25,7 @@ class Tx(
 )
 
 /** Уся локальна база: операції, категорії, правила, налаштування. Суми - в копійках. */
-class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 2) {
+class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -26,18 +35,52 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 2) {
         db.execSQL("CREATE TABLE categories(name TEXT PRIMARY KEY, icon TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE rules(kw TEXT PRIMARY KEY, category TEXT NOT NULL)")
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
+        db.execSQL(SUB_TABLE)
         for ((name, icon) in DEFAULT_ICONS) {
             db.execSQL("INSERT INTO categories(name, icon) VALUES(?,?)", arrayOf<Any?>(name, icon))
         }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 3) db.execSQL(SUB_TABLE)
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE categories ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
             for ((name, icon) in DEFAULT_ICONS) {
                 db.execSQL("UPDATE categories SET icon=? WHERE name=?", arrayOf<Any?>(icon, name))
             }
         }
+    }
+
+    // ---------- додаткові рахунки ----------
+    fun subs(parent: String): List<Sub> {
+        val out = ArrayList<Sub>()
+        readableDatabase.rawQuery(
+            "SELECT id, parent, name, icon, amount FROM accounts WHERE parent=? ORDER BY id", arrayOf(parent)
+        ).use { c ->
+            while (c.moveToNext()) out.add(Sub(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4)))
+        }
+        return out
+    }
+
+    fun subTotal(parent: String): Long {
+        return readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(amount),0) FROM accounts WHERE parent=?", arrayOf(parent)
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+    }
+
+    fun addSub(parent: String, name: String, icon: String, amount: Long) {
+        writableDatabase.execSQL(
+            "INSERT INTO accounts(parent, name, icon, amount) VALUES(?,?,?,?)",
+            arrayOf<Any?>(parent, name, icon, amount)
+        )
+    }
+
+    fun setSubAmount(id: Long, amount: Long) {
+        writableDatabase.execSQL("UPDATE accounts SET amount=? WHERE id=?", arrayOf<Any?>(amount, id))
+    }
+
+    fun deleteSub(id: Long) {
+        writableDatabase.execSQL("DELETE FROM accounts WHERE id=?", arrayOf<Any?>(id))
     }
 
     // ---------- налаштування ----------
@@ -239,6 +282,9 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 2) {
 
     companion object {
         const val CORRECTION = "Корекція готівки"
+
+        private const val SUB_TABLE = "CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+            "parent TEXT NOT NULL, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '', amount INTEGER NOT NULL DEFAULT 0)"
 
         /** Переказ готівки на картку: зменшує готівку, але не є витратою й не чіпає баланс картки. */
         const val TRANSFER = "Переказ на картку"
