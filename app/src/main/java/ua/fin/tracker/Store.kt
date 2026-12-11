@@ -16,22 +16,29 @@ class Tx(
 )
 
 /** Уся локальна база: операції, категорії, правила, налаштування. Суми - в копійках. */
-class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 1) {
+class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE tx(id TEXT PRIMARY KEY, ts INTEGER NOT NULL, source TEXT NOT NULL, " +
                 "amount INTEGER NOT NULL, descr TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '')"
         )
-        db.execSQL("CREATE TABLE categories(name TEXT PRIMARY KEY)")
+        db.execSQL("CREATE TABLE categories(name TEXT PRIMARY KEY, icon TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE rules(kw TEXT PRIMARY KEY, category TEXT NOT NULL)")
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
-        for (name in listOf("їжа", "транспорт", "розваги", "покупки", "здоров'я", "інше")) {
-            db.execSQL("INSERT INTO categories(name) VALUES(?)", arrayOf<Any?>(name))
+        for ((name, icon) in DEFAULT_ICONS) {
+            db.execSQL("INSERT INTO categories(name, icon) VALUES(?,?)", arrayOf<Any?>(name, icon))
         }
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE categories ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
+            for ((name, icon) in DEFAULT_ICONS) {
+                db.execSQL("UPDATE categories SET icon=? WHERE name=?", arrayOf<Any?>(icon, name))
+            }
+        }
+    }
 
     // ---------- налаштування ----------
     fun meta(k: String): String? {
@@ -65,8 +72,21 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 1) {
         return out
     }
 
-    fun addCategory(name: String) {
-        writableDatabase.execSQL("INSERT OR IGNORE INTO categories(name) VALUES(?)", arrayOf<Any?>(name))
+    fun addCategory(name: String, icon: String = "") {
+        writableDatabase.execSQL("INSERT OR IGNORE INTO categories(name, icon) VALUES(?,?)", arrayOf<Any?>(name, icon))
+        if (icon.isNotEmpty()) setCategoryIcon(name, icon)
+    }
+
+    fun setCategoryIcon(name: String, icon: String) {
+        writableDatabase.execSQL("UPDATE categories SET icon=? WHERE name=?", arrayOf<Any?>(icon, name))
+    }
+
+    fun categoryIcons(): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        readableDatabase.rawQuery("SELECT name, icon FROM categories ORDER BY name", null).use { c ->
+            while (c.moveToNext()) out[c.getString(0)] = c.getString(1)
+        }
+        return out
     }
 
     fun deleteCategory(name: String) {
@@ -190,6 +210,15 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 1) {
 
     companion object {
         const val CORRECTION = "Корекція готівки"
+
+        val DEFAULT_ICONS: List<Pair<String, String>> = listOf(
+            "їжа" to "🍔",
+            "транспорт" to "🚌",
+            "розваги" to "🎮",
+            "покупки" to "🛍️",
+            "здоров'я" to "💊",
+            "інше" to "📦"
+        )
 
         @Volatile
         private var inst: Store? = null

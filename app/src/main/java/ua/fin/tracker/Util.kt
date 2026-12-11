@@ -18,6 +18,22 @@ object Fmt {
     fun time(ts: Long): String = SimpleDateFormat("dd.MM HH:mm", Locale.US).format(Date(ts * 1000))
 
     fun disp(s: String): String = if (s.isEmpty()) s else s.substring(0, 1).uppercase() + s.substring(1)
+
+    private val UK = Locale("uk")
+
+    fun dayKey(ts: Long): String = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(ts * 1000))
+
+    fun hhmm(ts: Long): String = SimpleDateFormat("HH:mm", Locale.US).format(Date(ts * 1000))
+
+    fun dayLabel(ts: Long): String {
+        val key = dayKey(ts)
+        val now = System.currentTimeMillis() / 1000
+        if (key == dayKey(now)) return "Сьогодні"
+        if (key == dayKey(now - 86400)) return "Учора"
+        return SimpleDateFormat("d MMMM", UK).format(Date(ts * 1000))
+    }
+
+    fun monthTitle(): String = disp(SimpleDateFormat("LLLL yyyy", UK).format(Date()))
 }
 
 /** Початок періоду ("today" / "week" / "month") у секундах Unix, за часом телефона. */

@@ -8,19 +8,23 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -28,39 +32,50 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Calendar
 
 private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
 private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
-private val INK = Color.parseColor("#1C1B1F")
-private val GRAY = Color.parseColor("#6B6B6B")
-private val RED = Color.parseColor("#B3261E")
-private val GREEN = Color.parseColor("#1B7F3B")
-private val ORANGE = Color.parseColor("#C25E00")
-private val BG = Color.parseColor("#F2F4F3")
+
+private val SLICE: List<Int> = listOf(
+    0xFF2F6FE4.toInt(), 0xFF1B9E6B.toInt(), 0xFFF07A1A.toInt(), 0xFF8E44D6.toInt(),
+    0xFFE5484D.toInt(), 0xFF14A5B8.toInt(), 0xFFD6A100.toInt(), 0xFFE255A1.toInt()
+)
+private val GRAY_SLICE: Int = 0xFF9AA5A0.toInt()
+
+private val EMOJIS: List<String> = listOf(
+    "🍔", "🛒", "🚌", "🚕", "🏠", "💡", "📱", "🎮", "🎬", "☕", "🍕", "🛍️",
+    "👕", "💊", "🏥", "🎁", "✈️", "📚", "🐶", "💇", "🏋️", "🔧", "💰", "📦"
+)
 
 class MainActivity : Activity() {
     private lateinit var store: Store
-    private lateinit var root: LinearLayout
+    private lateinit var pal: Palette
+    private var accentBase: Int = Themes.accents[0].second
+
     private lateinit var scroll: ScrollView
     private lateinit var content: LinearLayout
-    private lateinit var nav: LinearLayout
-    private val navViews = HashMap<String, TextView>()
+    private lateinit var navBox: LinearLayout
+    private lateinit var fab: TextView
+    private val navIcons = HashMap<String, NavIcon>()
+    private val navLabels = HashMap<String, TextView>()
+    private val navPills = HashMap<String, LinearLayout>()
     private val navItems = listOf(
-        "home" to "🏠\nГоловна",
-        "reports" to "📊\nЗвіти",
-        "cats" to "📁\nКатегорії",
-        "more" to "⚙️\nЩе"
+        Triple("home", "home", "Головна"),
+        Triple("reports", "chart", "Звіти"),
+        Triple("cats", "folder", "Категорії"),
+        Triple("more", "menu", "Ще")
     )
 
     private var tab = "home"
     private var period = "month"
     private var status = ""
-
-    // ---------- життєвий цикл ----------
     private var ready = false
 
+    // ---------- життєвий цикл ----------
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pal = Themes.palette(isNight(), accentBase)
         // Якщо минулого разу застосунок вилетів, показуємо причину замість звичайного екрана
         val crash = CrashLog.read(this)
         if (crash != null) {
@@ -69,6 +84,7 @@ class MainActivity : Activity() {
         }
         try {
             store = Store.get(this)
+            loadPalette()
             Notifier.ensureChannel(this)
             build()
             ready = true
@@ -85,13 +101,213 @@ class MainActivity : Activity() {
         if (ready && connected()) refresh(false)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (ready && connected() && tab != "home") {
+            tab = "home"
+            render()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    private fun connected(): Boolean = store.meta("token") != null && store.meta("account") != null
+
+    // ---------- тема ----------
+    private fun isNight(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private fun loadPalette() {
+        val mode = store.meta("theme") ?: "auto"
+        val dark = when (mode) {
+            "dark" -> true
+            "light" -> false
+            else -> isNight()
+        }
+        var idx = store.meta("accent")?.toIntOrNull() ?: 0
+        if (idx < 0 || idx >= Themes.accents.size) idx = 0
+        accentBase = Themes.accents[idx].second
+        pal = Themes.palette(dark, accentBase)
+    }
+
+    private fun applyTheme() {
+        loadPalette()
+        build()
+        render()
+    }
+
+    private fun applyBars() {
+        window.setBackgroundDrawable(ColorDrawable(pal.bg))
+        window.statusBarColor = pal.bg
+        window.navigationBarColor = pal.surface
+        var flags = 0
+        if (!pal.dark) {
+            flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
+        window.decorView.systemUiVisibility = flags
+    }
+
+    // ---------- допоміжні елементи інтерфейсу ----------
+    private fun dp(x: Int): Int = (x * resources.displayMetrics.density).toInt()
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    private fun dlg(): AlertDialog.Builder = AlertDialog.Builder(
+        this,
+        if (pal.dark) android.R.style.Theme_Material_Dialog_Alert else android.R.style.Theme_Material_Light_Dialog_Alert
+    )
+
+    private fun shape(fill: Int, radiusDp: Int, strokeColor: Int = 0, strokeDp: Int = 0): GradientDrawable {
+        val g = GradientDrawable()
+        g.setColor(fill)
+        g.cornerRadius = dp(radiusDp).toFloat()
+        if (strokeDp > 0) g.setStroke(dp(strokeDp), strokeColor)
+        return g
+    }
+
+    private fun circle(fill: Int): GradientDrawable {
+        val g = GradientDrawable()
+        g.shape = GradientDrawable.OVAL
+        g.setColor(fill)
+        return g
+    }
+
+    private fun lp(
+        w: Int, h: Int, weight: Float = 0f,
+        l: Int = 0, t: Int = 0, r: Int = 0, b: Int = 0
+    ): LinearLayout.LayoutParams {
+        val p = LinearLayout.LayoutParams(w, h, weight)
+        p.setMargins(dp(l), dp(t), dp(r), dp(b))
+        return p
+    }
+
+    private fun text(s: String, size: Float = 15f, bold: Boolean = false, color: Int = pal.ink): TextView {
+        val t = TextView(this)
+        t.text = s
+        t.textSize = size
+        t.setTextColor(color)
+        if (bold) t.setTypeface(null, Typeface.BOLD)
+        return t
+    }
+
+    private fun card(padH: Int = 16, padV: Int = 14): LinearLayout {
+        val l = LinearLayout(this)
+        l.orientation = LinearLayout.VERTICAL
+        l.setPadding(dp(padH), dp(padV), dp(padH), dp(padV))
+        l.background = shape(pal.surface, 20, pal.line, 1)
+        l.layoutParams = lp(MATCH, WRAP, 0f, 0, 0, 0, 12)
+        return l
+    }
+
+    private fun button(label: String, primary: Boolean = true, onClick: () -> Unit): TextView {
+        val b = TextView(this)
+        b.text = label
+        b.textSize = 15f
+        b.setTypeface(null, Typeface.BOLD)
+        b.gravity = Gravity.CENTER
+        b.setPadding(dp(16), dp(13), dp(16), dp(13))
+        if (primary) {
+            b.setTextColor(Color.WHITE)
+            b.background = shape(accentBase, 14)
+        } else {
+            b.setTextColor(pal.accent)
+            b.background = shape(Themes.withAlpha(pal.accent, 30), 14)
+        }
+        b.layoutParams = lp(MATCH, WRAP, 0f, 0, 6, 0, 6)
+        b.setOnClickListener { onClick() }
+        return b
+    }
+
+    private fun input(hint: String, type: Int): EditText {
+        val e = EditText(this)
+        e.hint = hint
+        e.inputType = type
+        e.setSingleLine(true)
+        e.setTextColor(pal.ink)
+        e.setHintTextColor(pal.sub)
+        e.setPadding(dp(14), dp(12), dp(14), dp(12))
+        e.background = shape(pal.surface, 14, pal.line, 1)
+        e.layoutParams = lp(MATCH, WRAP, 0f, 0, 6, 0, 6)
+        return e
+    }
+
+    private fun sectionTitle(s: String): TextView {
+        val t = text(s, 18f, true)
+        t.setPadding(0, dp(8), 0, dp(8))
+        return t
+    }
+
+    private fun pageTitle(s: String): TextView {
+        val t = text(s, 26f, true)
+        t.setPadding(0, dp(4), 0, dp(12))
+        return t
+    }
+
+    private fun add(v: View) {
+        content.addView(v)
+    }
+
+    private fun segment(options: List<Pair<String, String>>, selected: String, onPick: (String) -> Unit): LinearLayout {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.HORIZONTAL
+        box.background = shape(pal.surface, 14, pal.line, 1)
+        box.setPadding(dp(4), dp(4), dp(4), dp(4))
+        for ((key, label) in options) {
+            val t = TextView(this)
+            t.text = label
+            t.gravity = Gravity.CENTER
+            t.textSize = 14f
+            t.setPadding(dp(6), dp(10), dp(6), dp(10))
+            if (key == selected) {
+                t.setTextColor(Color.WHITE)
+                t.setTypeface(null, Typeface.BOLD)
+                t.background = shape(accentBase, 11)
+            } else {
+                t.setTextColor(pal.sub)
+            }
+            t.setOnClickListener { onPick(key) }
+            box.addView(t, lp(0, WRAP, 1f))
+        }
+        box.layoutParams = lp(MATCH, WRAP, 0f, 0, 4, 0, 12)
+        return box
+    }
+
+    private fun emojiPicker(sel: Array<String>): HorizontalScrollView {
+        val hs = HorizontalScrollView(this)
+        hs.isHorizontalScrollBarEnabled = false
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        val views = ArrayList<TextView>()
+        fun paint() {
+            for (v in views) {
+                v.background = if (v.text.toString() == sel[0]) circle(Themes.withAlpha(pal.accent, 80)) else null
+            }
+        }
+        for (e in EMOJIS) {
+            val t = TextView(this)
+            t.text = e
+            t.textSize = 24f
+            t.gravity = Gravity.CENTER
+            t.setOnClickListener {
+                sel[0] = e
+                paint()
+            }
+            views.add(t)
+            row.addView(t, lp(dp(44), dp(44), 0f, 2, 2, 2, 2))
+        }
+        paint()
+        hs.addView(row)
+        return hs
+    }
+
+    // ---------- екран помилки ----------
     private fun showCrash(trace: String) {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
-        box.setPadding(dp(16), dp(24), dp(16), dp(16))
-        box.addView(text("Застосунок вилетів", 22f, true, RED))
-        box.addView(text("Зроби скриншот цього екрана й надішли його Claude. Або натисни «Скопіювати» і встав текст у чат.", 14f, false, GRAY))
-        val t = text(trace.take(4000), 11f, false, INK)
+        box.setPadding(dp(16), dp(32), dp(16), dp(16))
+        box.addView(text("Застосунок вилетів", 22f, true, pal.red))
+        box.addView(text("Зроби скриншот цього екрана й надішли його Claude. Або натисни «Скопіювати» і встав текст у чат.", 14f, false, pal.sub))
+        val t = text(trace.take(4000), 11f, false, pal.ink)
         t.typeface = Typeface.MONOSPACE
         t.setTextIsSelectable(true)
         t.setPadding(0, dp(12), 0, dp(12))
@@ -101,92 +317,96 @@ class MainActivity : Activity() {
             cm.setPrimaryClip(ClipData.newPlainText("crash", trace))
             toast("Скопійовано")
         })
-        box.addView(button("Очистити й спробувати знову") {
+        box.addView(button("Очистити й спробувати знову", false) {
             CrashLog.clear(this)
             recreate()
         })
         val sv = ScrollView(this)
-        sv.setBackgroundColor(BG)
+        sv.setBackgroundColor(pal.bg)
         sv.addView(box, ViewGroup.LayoutParams(MATCH, WRAP))
         setContentView(sv)
     }
 
-    private fun connected(): Boolean = store.meta("token") != null && store.meta("account") != null
-
-    // ---------- допоміжні елементи інтерфейсу ----------
-    private fun dp(x: Int): Int = (x * resources.displayMetrics.density).toInt()
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
-
-    private fun text(s: String, size: Float = 15f, bold: Boolean = false, color: Int = INK): TextView {
-        val t = TextView(this)
-        t.text = s
-        t.textSize = size
-        t.setTextColor(color)
-        if (bold) t.setTypeface(null, Typeface.BOLD)
-        return t
-    }
-
-    private fun card(): LinearLayout {
-        val l = LinearLayout(this)
-        l.orientation = LinearLayout.VERTICAL
-        l.setPadding(dp(14), dp(12), dp(14), dp(12))
-        val bg = GradientDrawable()
-        bg.setColor(Color.WHITE)
-        bg.cornerRadius = dp(14).toFloat()
-        l.background = bg
-        val lp = LinearLayout.LayoutParams(MATCH, WRAP)
-        lp.bottomMargin = dp(10)
-        l.layoutParams = lp
-        return l
-    }
-
-    private fun button(label: String, onClick: () -> Unit): Button {
-        val b = Button(this)
-        b.text = label
-        b.isAllCaps = false
-        b.setOnClickListener { onClick() }
-        return b
-    }
-
-    private fun heading(s: String): TextView {
-        val t = text(s, 18f, true)
-        t.setPadding(0, dp(10), 0, dp(8))
-        return t
-    }
-
-    private fun add(v: View) {
-        content.addView(v)
-    }
-
+    // ---------- каркас: контент, нижнє меню, кнопка ＋ ----------
     private fun build() {
-        root = LinearLayout(this)
-        root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(BG)
+        applyBars()
+        navIcons.clear()
+        navLabels.clear()
+        navPills.clear()
+
+        val outer = FrameLayout(this)
+        outer.setBackgroundColor(pal.bg)
+
+        val main = LinearLayout(this)
+        main.orientation = LinearLayout.VERTICAL
 
         scroll = ScrollView(this)
+        scroll.isVerticalScrollBarEnabled = false
         content = LinearLayout(this)
         content.orientation = LinearLayout.VERTICAL
-        content.setPadding(dp(16), dp(16), dp(16), dp(16))
+        content.setPadding(dp(16), dp(12), dp(16), dp(24))
         scroll.addView(content, ViewGroup.LayoutParams(MATCH, WRAP))
-        root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        main.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
-        nav = LinearLayout(this)
+        navBox = LinearLayout(this)
+        navBox.orientation = LinearLayout.VERTICAL
+        val line = View(this)
+        line.setBackgroundColor(pal.line)
+        navBox.addView(line, LinearLayout.LayoutParams(MATCH, 1))
+        val nav = LinearLayout(this)
         nav.orientation = LinearLayout.HORIZONTAL
-        nav.setBackgroundColor(Color.WHITE)
-        for ((key, label) in navItems) {
-            val t = text(label, 12f)
-            t.gravity = Gravity.CENTER
-            t.setPadding(0, dp(8), 0, dp(8))
-            t.setOnClickListener {
+        nav.setBackgroundColor(pal.surface)
+        for ((key, kind, label) in navItems) {
+            val item = LinearLayout(this)
+            item.orientation = LinearLayout.VERTICAL
+            item.gravity = Gravity.CENTER_HORIZONTAL
+            item.setPadding(0, dp(8), 0, dp(8))
+            val pill = LinearLayout(this)
+            pill.gravity = Gravity.CENTER
+            pill.setPadding(dp(20), dp(5), dp(20), dp(5))
+            val icon = NavIcon(this, kind)
+            pill.addView(icon, LinearLayout.LayoutParams(dp(24), dp(24)))
+            item.addView(pill, LinearLayout.LayoutParams(WRAP, WRAP))
+            val lab = text(label, 11f)
+            lab.gravity = Gravity.CENTER
+            item.addView(lab, lp(WRAP, WRAP, 0f, 0, 2, 0, 0))
+            item.setOnClickListener {
                 tab = key
                 render()
+                scroll.post { scroll.scrollTo(0, 0) }
             }
-            nav.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
-            navViews[key] = t
+            nav.addView(item, LinearLayout.LayoutParams(0, WRAP, 1f))
+            navIcons[key] = icon
+            navLabels[key] = lab
+            navPills[key] = pill
         }
-        root.addView(nav, LinearLayout.LayoutParams(MATCH, WRAP))
-        setContentView(root)
+        navBox.addView(nav, LinearLayout.LayoutParams(MATCH, WRAP))
+        main.addView(navBox, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        fab = TextView(this)
+        fab.text = "+"
+        fab.textSize = 30f
+        fab.setTextColor(Color.WHITE)
+        fab.gravity = Gravity.CENTER
+        fab.background = circle(accentBase)
+        fab.elevation = dp(6).toFloat()
+        fab.setOnClickListener { cashDialog() }
+
+        outer.addView(main, FrameLayout.LayoutParams(MATCH, MATCH))
+        val fp = FrameLayout.LayoutParams(dp(58), dp(58), Gravity.BOTTOM or Gravity.END)
+        fp.setMargins(0, 0, dp(18), dp(84))
+        outer.addView(fab, fp)
+        setContentView(outer)
+    }
+
+    private fun updateNav() {
+        for ((key, _, _) in navItems) {
+            val on = key == tab
+            navIcons[key]?.tint = if (on) pal.accent else pal.sub
+            navLabels[key]?.setTextColor(if (on) pal.accent else pal.sub)
+            navLabels[key]?.setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
+            navPills[key]?.background = if (on) shape(Themes.withAlpha(pal.accent, 40), 16) else null
+        }
     }
 
     private fun render() {
@@ -194,8 +414,8 @@ class MainActivity : Activity() {
             renderInner()
         } catch (e: Throwable) {
             content.removeAllViews()
-            add(text("Помилка екрана. Зроби скриншот і надішли Claude:", 16f, true, RED))
-            val t = text(CrashLog.trace(e).take(3500), 11f, false, INK)
+            add(text("Помилка екрана. Зроби скриншот і надішли Claude:", 16f, true, pal.red))
+            val t = text(CrashLog.trace(e).take(3500), 11f, false, pal.ink)
             t.typeface = Typeface.MONOSPACE
             t.setTextIsSelectable(true)
             add(t)
@@ -205,12 +425,14 @@ class MainActivity : Activity() {
     private fun renderInner() {
         content.removeAllViews()
         val isConnected = connected()
-        nav.visibility = if (isConnected) View.VISIBLE else View.GONE
+        navBox.visibility = if (isConnected) View.VISIBLE else View.GONE
+        fab.visibility = if (isConnected && tab == "home") View.VISIBLE else View.GONE
+        content.setPadding(dp(16), dp(12), dp(16), dp(if (isConnected && tab == "home") 100 else 24))
         if (!isConnected) {
             renderSetup()
             return
         }
-        for ((k, v) in navViews) v.setTextColor(if (k == tab) GREEN else GRAY)
+        updateNav()
         when (tab) {
             "home" -> renderHome()
             "reports" -> renderReports()
@@ -221,36 +443,42 @@ class MainActivity : Activity() {
 
     // ---------- підключення ----------
     private fun renderSetup() {
-        add(text("Мої фінанси", 28f, true))
-        add(text("Витрати з картки Monobank підтягуються автоматично, готівку додаєш сам. Усе зберігається тільки на цьому телефоні.", 15f, false, GRAY))
+        val logo = TextView(this)
+        logo.text = "💰"
+        logo.textSize = 38f
+        logo.gravity = Gravity.CENTER
+        logo.background = shape(Themes.withAlpha(pal.accent, 40), 24)
+        logo.layoutParams = lp(dp(76), dp(76), 0f, 0, 24, 0, 16)
+        add(logo)
+        add(text("Мої фінанси", 30f, true))
+        val sub = text("Оплати карткою Monobank підтягуються самі, готівку додаєш ти. Усе зберігається тільки на цьому телефоні.", 15f, false, pal.sub)
+        sub.setPadding(0, dp(6), 0, dp(16))
+        add(sub)
+
         val c = card()
-        c.setPadding(dp(14), dp(12), dp(14), dp(12))
         c.addView(text("Як отримати токен", 17f, true))
-        c.addView(text("1. Відкрий api.monobank.ua\n2. Увійди через застосунок monobank (QR-код або посилання)\n3. Скопіюй токен і встав його нижче"))
-        val top = LinearLayout.LayoutParams(MATCH, WRAP)
-        top.topMargin = dp(16)
-        c.layoutParams = top
+        val steps = text("1. Відкрий api.monobank.ua\n2. Увійди через застосунок monobank (QR-код або посилання)\n3. Скопіюй токен і встав його нижче", 14f, false, pal.sub)
+        steps.setPadding(0, dp(6), 0, 0)
+        c.addView(steps)
         add(c)
-        add(button("Відкрити api.monobank.ua") {
+
+        add(button("Відкрити api.monobank.ua", false) {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://api.monobank.ua/")))
         })
-        val et = EditText(this)
-        et.hint = "Встав токен Monobank"
-        et.setSingleLine(true)
-        et.inputType = InputType.TYPE_CLASS_TEXT
+        val et = input("Встав токен Monobank", InputType.TYPE_CLASS_TEXT)
         add(et)
-        val st = text("", 13f, false, RED)
+        val st = text("", 13f, false, pal.red)
         add(st)
         add(button("Підключити") { connect(et.text.toString().trim(), st) })
     }
 
     private fun connect(token: String, st: TextView) {
         if (token.length < 20) {
-            st.setTextColor(RED)
+            st.setTextColor(pal.red)
             st.text = "Схоже, токен занадто короткий"
             return
         }
-        st.setTextColor(GRAY)
+        st.setTextColor(pal.sub)
         st.text = "Перевіряю…"
         Thread {
             try {
@@ -258,7 +486,7 @@ class MainActivity : Activity() {
                 runOnUiThread { pickAccount(token, accs) }
             } catch (e: Exception) {
                 runOnUiThread {
-                    st.setTextColor(RED)
+                    st.setTextColor(pal.red)
                     st.text = Mono.explain(e)
                 }
             }
@@ -276,7 +504,7 @@ class MainActivity : Activity() {
             return
         }
         val labels = accs.map { it.label() }.toTypedArray()
-        AlertDialog.Builder(this)
+        dlg()
             .setTitle("Яку картку відстежувати?")
             .setItems(labels) { _, i -> saveConnection(token, accs[i]) }
             .setNegativeButton("Скасувати", null)
@@ -302,8 +530,9 @@ class MainActivity : Activity() {
         render()
         Thread {
             val r = Sync.run(applicationContext, false, true)
+            val err: String? = r.error
             runOnUiThread {
-                status = r.error ?: ""
+                status = err ?: ""
                 render()
             }
         }.start()
@@ -343,60 +572,263 @@ class MainActivity : Activity() {
 
     // ---------- головна ----------
     private fun renderHome() {
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val titleBox = LinearLayout(this)
+        titleBox.orientation = LinearLayout.VERTICAL
+        titleBox.addView(text(Fmt.monthTitle(), 13f, false, pal.sub))
+        titleBox.addView(text("Мої фінанси", 26f, true))
+        head.addView(titleBox, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val refreshBtn = TextView(this)
+        refreshBtn.text = "⟳"
+        refreshBtn.textSize = 22f
+        refreshBtn.gravity = Gravity.CENTER
+        refreshBtn.setTextColor(pal.accent)
+        refreshBtn.background = circle(pal.surface)
+        refreshBtn.setOnClickListener { refresh(true) }
+        head.addView(refreshBtn, LinearLayout.LayoutParams(dp(44), dp(44)))
+        head.layoutParams = lp(MATCH, WRAP, 0f, 0, 0, 0, 12)
+        add(head)
+
+        add(heroCard())
+        add(safeDayCard())
+        if (status.isNotEmpty()) {
+            val s = text(status, 13f, false, pal.sub)
+            s.setPadding(dp(4), 0, 0, dp(10))
+            add(s)
+        }
+
+        val list = store.recent(60)
+        if (list.isEmpty()) {
+            val c = card()
+            c.gravity = Gravity.CENTER_HORIZONTAL
+            c.addView(text("🌱", 34f))
+            val t = text("Поки що немає операцій. Оплати карткою з'являться тут автоматично, а готівку додай кнопкою «+».", 14f, false, pal.sub)
+            t.gravity = Gravity.CENTER
+            t.setPadding(0, dp(8), 0, 0)
+            c.addView(t)
+            add(c)
+            return
+        }
+
+        val icons = store.categoryIcons()
+        var i = 0
+        while (i < list.size) {
+            val key = Fmt.dayKey(list[i].ts)
+            var j = i
+            var daySpent = 0L
+            while (j < list.size && Fmt.dayKey(list[j].ts) == key) {
+                if (list[j].amount < 0 && list[j].descr != Store.CORRECTION) daySpent += -list[j].amount
+                j++
+            }
+            val h = LinearLayout(this)
+            h.orientation = LinearLayout.HORIZONTAL
+            h.setPadding(dp(4), dp(6), dp(4), dp(6))
+            h.addView(text(Fmt.dayLabel(list[i].ts), 14f, true, pal.sub), LinearLayout.LayoutParams(0, WRAP, 1f))
+            if (daySpent > 0L) h.addView(text("−" + Fmt.money(daySpent), 13f, false, pal.sub))
+            add(h)
+
+            val c = card(14, 2)
+            for (k in i until j) c.addView(txRow(list[k], icons, k > i))
+            add(c)
+            i = j
+        }
+        val hint = text("Натисни на операцію, щоб обрати категорію. Довге натискання на готівковій видаляє її.", 12f, false, pal.sub)
+        hint.setPadding(dp(4), 0, dp(4), 0)
+        add(hint)
+    }
+
+    private fun heroCard(): View {
         val cardBal = store.cardBalance()
         val cashBal = store.cashBalance()
-        val c = card()
-        c.addView(text("Усього", 13f, false, GRAY))
-        c.addView(text(Fmt.money(cardBal + cashBal), 32f, true))
-        c.addView(text("💳 Картка: " + Fmt.money(cardBal)))
-        c.addView(text("💵 Готівка: " + Fmt.money(cashBal)))
-        add(c)
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        c.setPadding(dp(20), dp(18), dp(20), dp(18))
+        val g = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(accentBase, Themes.darken(accentBase, 0.55f))
+        )
+        g.cornerRadius = dp(24).toFloat()
+        c.background = g
+        c.layoutParams = lp(MATCH, WRAP, 0f, 0, 0, 0, 12)
+
+        c.addView(text("Загальний баланс", 13f, false, Themes.withAlpha(Color.WHITE, 200)))
+        val big = text(Fmt.money(cardBal + cashBal), 34f, true, Color.WHITE)
+        big.setPadding(0, dp(2), 0, dp(12))
+        c.addView(big)
 
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
-        row.addView(button("＋ Готівка") { cashDialog() }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        row.addView(button("⟳ Оновити") { refresh(true) }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        add(row)
-        if (status.isNotEmpty()) add(text(status, 13f, false, GRAY))
-
-        add(heading("Останні операції"))
-        val list = store.recent(40)
-        if (list.isEmpty()) {
-            add(text("Поки що немає операцій. Оплати карткою з'являться тут автоматично, а готівку додай кнопкою вище.", 14f, false, GRAY))
-        }
-        for (t in list) add(txRow(t))
-        if (list.isNotEmpty()) add(text("Натисни на операцію, щоб обрати категорію. Довге натискання на готівковій - видалити.", 12f, false, GRAY))
-    }
-
-    private fun txRow(t: Tx): View {
-        val c = card()
-        val color = if (t.amount < 0) RED else GREEN
-        val name = if (t.descr.isEmpty()) "—" else t.descr
-        c.addView(text(Fmt.signed(t.amount) + "  ·  " + name, 16f, true, color))
-        val cat = if (t.category.isEmpty()) "Без категорії" else Fmt.disp(t.category)
-        val src = if (t.source == "card") "💳" else "💵"
-        c.addView(
-            text(
-                Fmt.time(t.ts) + " · " + src + " · 🏷 " + cat,
-                13f, false, if (t.category.isEmpty()) ORANGE else GRAY
-            )
-        )
-        c.setOnClickListener { chooseCategory(t) }
-        c.setOnLongClickListener {
-            if (t.source == "cash") confirmDeleteTx(t) else toast("Операції з картки видалити не можна")
-            true
-        }
+        row.addView(heroChip("💳 Картка", Fmt.money(cardBal)), lp(0, WRAP, 1f, 0, 0, 6, 0))
+        row.addView(heroChip("💵 Готівка", Fmt.money(cashBal)), lp(0, WRAP, 1f, 6, 0, 0, 0))
+        c.addView(row)
         return c
     }
 
+    private fun heroChip(label: String, value: String): View {
+        val b = LinearLayout(this)
+        b.orientation = LinearLayout.VERTICAL
+        b.setPadding(dp(12), dp(10), dp(12), dp(10))
+        b.background = shape(Themes.withAlpha(Color.WHITE, 40), 16)
+        b.addView(text(label, 12f, false, Themes.withAlpha(Color.WHITE, 210)))
+        b.addView(text(value, 16f, true, Color.WHITE))
+        return b
+    }
+
+    /** «Безпечний день»: скільки ще можна витратити сьогодні, щоб вкластися в бюджет місяця. */
+    private fun safeDayCard(): View {
+        val c = card()
+        val budget = store.meta("budget")?.toLongOrNull() ?: 0L
+        if (budget <= 0L) {
+            c.addView(text("🛡 Безпечний день", 16f, true))
+            val t = text("Задай бюджет на місяць, і я щодня показуватиму, скільки можна витратити, не вилізаючи за межі.", 13f, false, pal.sub)
+            t.setPadding(0, dp(4), 0, dp(4))
+            c.addView(t)
+            c.addView(button("Задати бюджет", false) { budgetDialog() })
+            return c
+        }
+
+        val (cardM, cashM, _) = store.periodTotals(periodStart("month"))
+        val (cardT, cashT, _) = store.periodTotals(periodStart("today"))
+        val spentMonth = cardM + cashM
+        val today = cardT + cashT
+        val before = spentMonth - today
+        val cal = Calendar.getInstance()
+        val daysLeft = cal.getActualMaximum(Calendar.DAY_OF_MONTH) - cal.get(Calendar.DAY_OF_MONTH) + 1
+        val monthLeft = budget - before
+        val allowance = if (monthLeft > 0) monthLeft / daysLeft else 0L
+        val left = allowance - today
+
+        val exhausted = monthLeft <= 0L
+        val over = !exhausted && left < 0L
+        val progress = when {
+            exhausted -> 1f
+            allowance <= 0L -> 1f
+            else -> today.toFloat() / allowance.toFloat()
+        }
+        val pct = Math.min(999, Math.round(progress * 100f))
+
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+
+        val ringBox = FrameLayout(this)
+        val ring = RingView(this)
+        ring.ringColor = if (exhausted || over) pal.red else pal.accent
+        ring.trackColor = pal.line
+        ring.progress = progress
+        ringBox.addView(ring, FrameLayout.LayoutParams(MATCH, MATCH))
+        val pctText = text("$pct%", 15f, true, if (exhausted || over) pal.red else pal.ink)
+        ringBox.addView(pctText, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+        row.addView(ringBox, lp(dp(84), dp(84), 0f, 0, 0, 14, 0))
+
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.addView(text("🛡 Безпечний день", 14f, true, pal.sub))
+        when {
+            exhausted -> {
+                col.addView(text("Бюджет вичерпано", 20f, true, pal.red))
+                col.addView(text("Понад бюджет: " + Fmt.money(-monthLeft), 13f, false, pal.sub))
+            }
+            over -> {
+                col.addView(text("Перевитрата " + Fmt.money(-left), 20f, true, pal.red))
+                col.addView(text("Денна норма: " + Fmt.money(allowance), 13f, false, pal.sub))
+            }
+            else -> {
+                col.addView(text("Ще можна " + Fmt.money(left), 20f, true, pal.green))
+                col.addView(text("Денна норма: " + Fmt.money(allowance), 13f, false, pal.sub))
+            }
+        }
+        row.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+        c.addView(row)
+
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.weightSum = 100f
+        bar.background = shape(pal.line, 4)
+        var mp = if (budget > 0) Math.round(spentMonth.toFloat() * 100f / budget.toFloat()) else 0
+        if (mp > 100) mp = 100
+        if (mp < 0) mp = 0
+        if (mp > 0) {
+            val fill = View(this)
+            fill.background = shape(if (spentMonth > budget) pal.red else pal.accent, 4)
+            bar.addView(fill, LinearLayout.LayoutParams(0, dp(8), mp.toFloat()))
+        }
+        bar.addView(View(this), LinearLayout.LayoutParams(0, dp(8), (100 - mp).toFloat()))
+        bar.layoutParams = lp(MATCH, WRAP, 0f, 0, 12, 0, 4)
+        c.addView(bar)
+        c.addView(
+            text(
+                "Витрачено " + Fmt.money(spentMonth) + " з " + Fmt.money(budget) + " · днів залишилось: " + daysLeft,
+                12f, false, pal.sub
+            )
+        )
+        c.setOnClickListener { budgetDialog() }
+        return c
+    }
+
+    private fun txRow(t: Tx, icons: Map<String, String>, divider: Boolean): View {
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
+        if (divider) {
+            val line = View(this)
+            line.setBackgroundColor(pal.line)
+            wrap.addView(line, LinearLayout.LayoutParams(MATCH, 1))
+        }
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(0, dp(10), 0, dp(10))
+
+        val ic = icons[t.category] ?: ""
+        val emoji = when {
+            t.category.isNotEmpty() -> if (ic.isNotEmpty()) ic else "🏷"
+            t.source == "card" -> "💳"
+            else -> "💵"
+        }
+        val iconView = TextView(this)
+        iconView.text = emoji
+        iconView.textSize = 19f
+        iconView.gravity = Gravity.CENTER
+        iconView.background = circle(if (t.category.isEmpty()) pal.line else Themes.withAlpha(pal.accent, 40))
+        row.addView(iconView, lp(dp(42), dp(42), 0f, 0, 0, 12, 0))
+
+        val mid = LinearLayout(this)
+        mid.orientation = LinearLayout.VERTICAL
+        val title = text(if (t.descr.isEmpty()) "—" else t.descr, 15f, true)
+        title.maxLines = 1
+        title.ellipsize = TextUtils.TruncateAt.END
+        mid.addView(title)
+        val src = if (t.source == "card") "💳" else "💵"
+        val catLabel = if (t.category.isEmpty()) "Без категорії" else Fmt.disp(t.category)
+        mid.addView(
+            text(
+                Fmt.hhmm(t.ts) + " " + src + " · " + catLabel, 12f, false,
+                if (t.category.isEmpty()) pal.orange else pal.sub
+            )
+        )
+        row.addView(mid, LinearLayout.LayoutParams(0, WRAP, 1f))
+
+        row.addView(text(Fmt.signed(t.amount), 15f, true, if (t.amount > 0) pal.green else pal.ink))
+        wrap.addView(row)
+        wrap.setOnClickListener { chooseCategory(t) }
+        wrap.setOnLongClickListener {
+            if (t.source == "cash") confirmDeleteTx(t) else toast("Операції з картки видалити не можна")
+            true
+        }
+        return wrap
+    }
+
     private fun chooseCategory(t: Tx) {
+        val icons = store.categoryIcons()
         val cats = store.categories()
         val items = ArrayList<String>()
         items.add("— без категорії")
-        for (c in cats) items.add(Fmt.disp(c))
+        for (c in cats) items.add((icons[c] ?: "") + " " + Fmt.disp(c))
         items.add("➕ Нова категорія…")
         val checked = if (t.category.isEmpty()) 0 else cats.indexOf(t.category) + 1
-        AlertDialog.Builder(this)
+        dlg()
             .setTitle(Fmt.signed(t.amount) + " · " + t.descr)
             .setSingleChoiceItems(items.toTypedArray(), checked) { d, which ->
                 d.dismiss()
@@ -426,7 +858,7 @@ class MainActivity : Activity() {
             render()
             return
         }
-        AlertDialog.Builder(this)
+        dlg()
             .setTitle("Запам'ятати?")
             .setMessage("Завжди ставити категорію «" + Fmt.disp(name) + "» для «" + t.descr + "»?")
             .setPositiveButton("Так") { _, _ ->
@@ -439,7 +871,7 @@ class MainActivity : Activity() {
     }
 
     private fun confirmDeleteTx(t: Tx) {
-        AlertDialog.Builder(this)
+        dlg()
             .setTitle("Видалити запис?")
             .setMessage(Fmt.signed(t.amount) + " · " + t.descr)
             .setPositiveButton("Видалити") { _, _ ->
@@ -450,15 +882,21 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun newCategoryDialog(onName: (String) -> Unit) {
+    private fun newCategoryDialog(onDone: (String) -> Unit) {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(8), dp(20), 0)
         val et = EditText(this)
         et.hint = "Назва категорії"
         et.setSingleLine(true)
         et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-        val box = LinearLayout(this)
-        box.setPadding(dp(20), dp(8), dp(20), 0)
         box.addView(et, LinearLayout.LayoutParams(MATCH, WRAP))
-        AlertDialog.Builder(this)
+        val label = text("Іконка", 13f, false, pal.sub)
+        label.setPadding(0, dp(12), 0, dp(4))
+        box.addView(label)
+        val picked = arrayOf(EMOJIS[0])
+        box.addView(emojiPicker(picked))
+        dlg()
             .setTitle("Нова категорія")
             .setView(box)
             .setPositiveButton("Створити") { _, _ ->
@@ -466,9 +904,27 @@ class MainActivity : Activity() {
                 if (name.isEmpty() || name.length > 30) {
                     toast("Назва має бути від 1 до 30 символів")
                 } else {
-                    store.addCategory(name)
-                    onName(name)
+                    store.addCategory(name, picked[0])
+                    store.setCategoryIcon(name, picked[0])
+                    onDone(name)
                 }
+            }
+            .setNegativeButton("Скасувати", null)
+            .show()
+    }
+
+    private fun iconDialog(name: String) {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(20), dp(12), dp(20), 0)
+        val picked = arrayOf(store.categoryIcons()[name] ?: EMOJIS[0])
+        box.addView(emojiPicker(picked))
+        dlg()
+            .setTitle("Іконка для «" + Fmt.disp(name) + "»")
+            .setView(box)
+            .setPositiveButton("Зберегти") { _, _ ->
+                store.setCategoryIcon(name, picked[0])
+                render()
             }
             .setNegativeButton("Скасувати", null)
             .show()
@@ -498,20 +954,21 @@ class MainActivity : Activity() {
         note.hint = "Коментар (кава, таксі…)"
         note.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
 
+        val icons = store.categoryIcons()
         val cats = store.categories()
         val names = ArrayList<String>()
         names.add("Без категорії")
-        for (c in cats) names.add(Fmt.disp(c))
+        for (c in cats) names.add((icons[c] ?: "") + " " + Fmt.disp(c))
         val spinner = Spinner(this)
         spinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
 
         lay.addView(kind)
         lay.addView(amount)
         lay.addView(note)
-        lay.addView(text("Категорія", 13f, false, GRAY))
+        lay.addView(text("Категорія", 13f, false, pal.sub))
         lay.addView(spinner)
 
-        AlertDialog.Builder(this)
+        dlg()
             .setTitle("Готівка")
             .setView(lay)
             .setPositiveButton("Додати") { _, _ ->
@@ -539,7 +996,7 @@ class MainActivity : Activity() {
         val box = LinearLayout(this)
         box.setPadding(dp(20), dp(8), dp(20), 0)
         box.addView(et, LinearLayout.LayoutParams(MATCH, WRAP))
-        AlertDialog.Builder(this)
+        dlg()
             .setTitle("Сума готівки")
             .setView(box)
             .setPositiveButton("Зберегти") { _, _ ->
@@ -561,78 +1018,164 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // ---------- звіти ----------
-    private fun renderReports() {
-        add(text("Звіти", 22f, true))
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        for ((k, label) in listOf("today" to "Сьогодні", "week" to "Тиждень", "month" to "Місяць")) {
-            val b = button(label) {
-                period = k
+    private fun budgetDialog() {
+        val et = EditText(this)
+        et.hint = "Бюджет на місяць, ₴"
+        et.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        val cur = store.meta("budget")?.toLongOrNull() ?: 0L
+        if (cur > 0L) et.setText((cur / 100).toString())
+        val box = LinearLayout(this)
+        box.setPadding(dp(20), dp(8), dp(20), 0)
+        box.addView(et, LinearLayout.LayoutParams(MATCH, WRAP))
+        dlg()
+            .setTitle("Бюджет на місяць")
+            .setMessage("Скільки ти готовий витратити за місяць. З цього я рахую «Безпечний день».")
+            .setView(box)
+            .setPositiveButton("Зберегти") { _, _ ->
+                val v = et.text.toString().replace(',', '.').trim().toDoubleOrNull()
+                if (v == null || v <= 0.0) {
+                    toast("Введи суму")
+                } else {
+                    store.setMeta("budget", Math.round(v * 100).toString())
+                    render()
+                }
+            }
+            .setNeutralButton("Прибрати") { _, _ ->
+                store.setMeta("budget", null)
                 render()
             }
-            b.alpha = if (k == period) 1f else 0.5f
-            row.addView(b, LinearLayout.LayoutParams(0, WRAP, 1f))
-        }
-        add(row)
+            .setNegativeButton("Скасувати", null)
+            .show()
+    }
+
+    // ---------- звіти ----------
+    private fun renderReports() {
+        add(pageTitle("Звіти"))
+        add(
+            segment(
+                listOf("today" to "Сьогодні", "week" to "Тиждень", "month" to "Місяць"),
+                period
+            ) {
+                period = it
+                render()
+            }
+        )
 
         val since = periodStart(period)
         val (expCard, expCash, income) = store.periodTotals(since)
+        val total = expCard + expCash
+        val rows = store.categoryTotals(since)
+        val allCats = store.categories()
+        val icons = store.categoryIcons()
+
         val c = card()
-        c.addView(text("Витрати", 13f, false, GRAY))
-        c.addView(text(Fmt.money(expCard + expCash), 28f, true, RED))
-        c.addView(text("💳 " + Fmt.money(expCard) + "   💵 " + Fmt.money(expCash)))
-        c.addView(text("Доходи: " + Fmt.money(income), 15f, false, GREEN))
+        val top = LinearLayout(this)
+        top.orientation = LinearLayout.HORIZONTAL
+        top.gravity = Gravity.CENTER_VERTICAL
+
+        val donut = DonutView(this)
+        val slices = ArrayList<Pair<Int, Long>>()
+        for ((cat, sum) in rows) {
+            val idx = allCats.indexOf(cat)
+            val col = if (cat.isEmpty() || idx < 0) GRAY_SLICE else SLICE[idx % SLICE.size]
+            slices.add(col to sum)
+        }
+        donut.slices = slices
+        if (rows.isEmpty()) {
+            val empty = text("🌱", 34f)
+            empty.gravity = Gravity.CENTER
+            top.addView(empty, lp(dp(110), dp(110), 0f, 0, 0, 14, 0))
+        } else {
+            top.addView(donut, lp(dp(110), dp(110), 0f, 0, 0, 14, 0))
+        }
+
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.addView(text("Витрати", 13f, false, pal.sub))
+        col.addView(text(Fmt.money(total), 26f, true))
+        col.addView(text("💳 " + Fmt.money(expCard), 13f, false, pal.sub))
+        col.addView(text("💵 " + Fmt.money(expCash), 13f, false, pal.sub))
+        col.addView(text("Доходи: " + Fmt.money(income), 13f, true, pal.green))
+        top.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+        c.addView(top)
         add(c)
 
-        val rows = store.categoryTotals(since)
         if (rows.isEmpty()) {
-            add(text("У цьому періоді витрат ще немає.", 14f, false, GRAY))
+            add(text("У цьому періоді витрат ще немає.", 14f, false, pal.sub))
             return
         }
+        add(sectionTitle("За категоріями"))
         var max = 1L
         for (r in rows) if (r.second > max) max = r.second
         val cc = card()
-        cc.addView(text("За категоріями", 17f, true))
+        var n = 0
         for ((cat, sum) in rows) {
-            val name = if (cat.isEmpty()) "Без категорії" else Fmt.disp(cat)
-            val line = text(name + " — " + Fmt.money(sum), 15f, false, if (cat.isEmpty()) ORANGE else INK)
-            line.setPadding(0, dp(8), 0, dp(2))
+            val idx = allCats.indexOf(cat)
+            val color = if (cat.isEmpty() || idx < 0) GRAY_SLICE else SLICE[idx % SLICE.size]
+            val name = if (cat.isEmpty()) "Без категорії" else (icons[cat] ?: "") + " " + Fmt.disp(cat)
+            val line = LinearLayout(this)
+            line.orientation = LinearLayout.HORIZONTAL
+            line.setPadding(0, dp(if (n == 0) 2 else 10), 0, dp(4))
+            line.addView(
+                text(name.trim(), 15f, false, if (cat.isEmpty()) pal.orange else pal.ink),
+                LinearLayout.LayoutParams(0, WRAP, 1f)
+            )
+            val share = if (total > 0) Math.round(sum.toFloat() * 100f / total.toFloat()) else 0
+            line.addView(text(Fmt.money(sum) + "  " + share + "%", 14f, true))
             cc.addView(line)
+
             val bar = LinearLayout(this)
             bar.orientation = LinearLayout.HORIZONTAL
             bar.weightSum = 100f
+            bar.background = shape(pal.line, 4)
             var pct = (sum * 100 / max).toInt()
-            if (pct < 2) pct = 2
+            if (pct < 3) pct = 3
             val fill = View(this)
-            fill.setBackgroundColor(GREEN)
+            fill.background = shape(color, 4)
             bar.addView(fill, LinearLayout.LayoutParams(0, dp(6), pct.toFloat()))
             bar.addView(View(this), LinearLayout.LayoutParams(0, dp(6), (100 - pct).toFloat()))
             cc.addView(bar)
+            n++
         }
         add(cc)
     }
 
     // ---------- категорії ----------
     private fun renderCats() {
-        add(text("Категорії", 22f, true))
-        add(button("➕ Нова категорія") { newCategoryDialog { render() } })
+        add(pageTitle("Категорії"))
+        add(button("＋ Нова категорія") { newCategoryDialog { render() } })
         val totals = store.categoryTotals(periodStart("month")).toMap()
+        val icons = store.categoryIcons()
         for (name in store.categories()) {
-            val c = card()
-            c.addView(text("📁 " + Fmt.disp(name), 17f, true))
-            c.addView(text("Цього місяця: " + Fmt.money(totals[name] ?: 0L), 13f, false, GRAY))
+            val c = card(14, 12)
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            val iv = TextView(this)
+            val ic = icons[name] ?: ""
+            iv.text = if (ic.isEmpty()) "📁" else ic
+            iv.textSize = 22f
+            iv.gravity = Gravity.CENTER
+            iv.background = circle(Themes.withAlpha(pal.accent, 40))
+            row.addView(iv, lp(dp(46), dp(46), 0f, 0, 0, 12, 0))
+            val col = LinearLayout(this)
+            col.orientation = LinearLayout.VERTICAL
+            col.addView(text(Fmt.disp(name), 16f, true))
+            col.addView(text("Цього місяця: " + Fmt.money(totals[name] ?: 0L), 13f, false, pal.sub))
+            row.addView(col, LinearLayout.LayoutParams(0, WRAP, 1f))
+            row.addView(text("›", 24f, false, pal.sub))
+            c.addView(row)
             c.setOnClickListener { categoryDialog(name) }
             add(c)
         }
         val rules = store.rules()
         if (rules.isNotEmpty()) {
-            add(heading("Автоматичні правила"))
+            add(sectionTitle("Автоматичні правила"))
             for ((kw, cat) in rules) {
-                val c = card()
+                val c = card(14, 12)
                 c.addView(text("«" + kw + "» → " + Fmt.disp(cat), 15f))
                 c.setOnClickListener {
-                    AlertDialog.Builder(this)
+                    dlg()
                         .setTitle("Видалити правило?")
                         .setMessage("«" + kw + "» → " + Fmt.disp(cat))
                         .setPositiveButton("Видалити") { _, _ ->
@@ -654,12 +1197,14 @@ class MainActivity : Activity() {
         } else {
             ops.joinToString("\n") { Fmt.time(it.ts) + "  " + Fmt.signed(it.amount) + "  " + it.descr }
         }
-        AlertDialog.Builder(this)
-            .setTitle("📁 " + Fmt.disp(name))
+        val ic = store.categoryIcons()[name] ?: ""
+        dlg()
+            .setTitle(ic + " " + Fmt.disp(name))
             .setMessage(msg)
             .setPositiveButton("Закрити", null)
-            .setNegativeButton("Видалити категорію") { _, _ ->
-                AlertDialog.Builder(this)
+            .setNeutralButton("Іконка") { _, _ -> iconDialog(name) }
+            .setNegativeButton("Видалити") { _, _ ->
+                dlg()
                     .setTitle("Видалити «" + Fmt.disp(name) + "»?")
                     .setMessage("Операції залишаться, просто стануть без категорії.")
                     .setPositiveButton("Видалити") { _, _ ->
@@ -674,34 +1219,82 @@ class MainActivity : Activity() {
 
     // ---------- налаштування ----------
     private fun renderMore() {
-        add(text("Налаштування", 22f, true))
-        val c = card()
-        c.addView(text("Підключена картка", 13f, false, GRAY))
-        c.addView(text(store.meta("account_label") ?: "—", 16f, true))
-        add(c)
-        add(button("Вказати суму готівки") { setCashDialog() })
-        add(button("Дозволити сповіщення") { askNotif(false) })
-        add(button("Змінити токен / відключитися") { disconnect() })
-        val info = card()
-        info.addView(text("Про безпеку", 15f, true))
-        info.addView(
+        add(pageTitle("Налаштування"))
+
+        add(sectionTitle("Вигляд"))
+        val look = card()
+        look.addView(text("Тема", 13f, false, pal.sub))
+        val cur = store.meta("theme") ?: "auto"
+        look.addView(
+            segment(listOf("auto" to "Авто", "light" to "Світла", "dark" to "Темна"), cur) {
+                store.setMeta("theme", it)
+                applyTheme()
+            }
+        )
+        look.addView(text("Колір акценту", 13f, false, pal.sub))
+        val colors = LinearLayout(this)
+        colors.orientation = LinearLayout.HORIZONTAL
+        colors.setPadding(0, dp(10), 0, dp(2))
+        val curIdx = store.meta("accent")?.toIntOrNull() ?: 0
+        for ((i, pair) in Themes.accents.withIndex()) {
+            val dot = TextView(this)
+            dot.gravity = Gravity.CENTER
+            dot.textSize = 16f
+            dot.setTextColor(Color.WHITE)
+            val g = circle(pair.second)
+            if (i == curIdx) {
+                g.setStroke(dp(3), pal.ink)
+                dot.text = "✓"
+            }
+            dot.background = g
+            dot.setOnClickListener {
+                store.setMeta("accent", i.toString())
+                applyTheme()
+            }
+            colors.addView(dot, lp(dp(40), dp(40), 0f, 0, 0, 12, 0))
+        }
+        look.addView(colors)
+        add(look)
+
+        add(sectionTitle("Бюджет"))
+        val b = card()
+        val budget = store.meta("budget")?.toLongOrNull() ?: 0L
+        b.addView(
             text(
-                "Токен зберігається тільки на цьому телефоні в зашифрованому вигляді (Android Keystore) і " +
-                    "надсилається лише до api.monobank.ua. Він дає тільки читання виписки: гроші ним " +
-                    "списати чи переказати неможливо. Новий токен можна будь-коли створити на api.monobank.ua, " +
-                    "старий при цьому перестане діяти.\n\nНові оплати перевіряються у фоні приблизно раз на 15 хвилин, " +
-                    "а при відкритті застосунку - одразу.",
-                13f, false, GRAY
+                if (budget > 0L) "На місяць: " + Fmt.money(budget) else "Бюджет не задано",
+                16f, true
             )
         )
-        val lp = LinearLayout.LayoutParams(MATCH, WRAP)
-        lp.topMargin = dp(12)
-        info.layoutParams = lp
+        b.addView(text("Від нього залежить «Безпечний день» на головній.", 13f, false, pal.sub))
+        b.addView(button(if (budget > 0L) "Змінити бюджет" else "Задати бюджет", false) { budgetDialog() })
+        add(b)
+
+        add(sectionTitle("Рахунки"))
+        val c = card()
+        c.addView(text("Підключена картка", 13f, false, pal.sub))
+        c.addView(text(store.meta("account_label") ?: "—", 16f, true))
+        c.addView(button("Вказати суму готівки", false) { setCashDialog() })
+        c.addView(button("Дозволити сповіщення", false) { askNotif(false) })
+        c.addView(button("Змінити токен / відключитися", false) { disconnect() })
+        add(c)
+
+        val info = card()
+        info.addView(text("Про безпеку", 15f, true))
+        val t = text(
+            "Токен зберігається тільки на цьому телефоні в зашифрованому вигляді (Android Keystore) і " +
+                "надсилається лише до api.monobank.ua. Він дає тільки читання виписки: гроші ним " +
+                "списати чи переказати неможливо. Новий токен можна будь-коли створити на api.monobank.ua, " +
+                "старий при цьому перестане діяти.\n\nНові оплати перевіряються у фоні приблизно раз на 15 хвилин, " +
+                "а при відкритті застосунку - одразу.",
+            13f, false, pal.sub
+        )
+        t.setPadding(0, dp(6), 0, 0)
+        info.addView(t)
         add(info)
     }
 
     private fun disconnect() {
-        AlertDialog.Builder(this)
+        dlg()
             .setTitle("Відключити Monobank?")
             .setMessage("Токен буде видалено з телефона. Збережені операції залишаться.")
             .setPositiveButton("Відключити") { _, _ ->
