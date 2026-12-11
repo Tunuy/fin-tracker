@@ -10,8 +10,16 @@ object Sync {
      * Monobank дозволяє не частіше ніж 1 запит на хвилину, тому між запусками є пауза.
      * skipInfo = true: баланс уже відомий (щойно підключили), одразу беремо виписку.
      */
-    @Synchronized
     fun run(ctx: Context, notify: Boolean, skipInfo: Boolean = false): Result {
+        return try {
+            runInner(ctx, notify, skipInfo)
+        } catch (e: Throwable) {
+            Result("Збій синхронізації: " + CrashLog.trace(e).take(500), 0, false)
+        }
+    }
+
+    @Synchronized
+    private fun runInner(ctx: Context, notify: Boolean, skipInfo: Boolean): Result {
         val store = Store.get(ctx)
         val enc = store.meta("token") ?: return Result(null, 0, true)
         val token = Vault.decrypt(enc)

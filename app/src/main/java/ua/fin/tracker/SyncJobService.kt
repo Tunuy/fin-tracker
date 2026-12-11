@@ -33,7 +33,11 @@ class SyncJobService : JobService() {
                 .setPeriodic(15 * 60 * 1000L)
                 .setPersisted(true)
                 .build()
-            js.schedule(info)
+            try {
+                js.schedule(info)
+            } catch (e: Throwable) {
+                CrashLog.save(ctx, "Планувальник фонових задач:\n" + CrashLog.trace(e))
+            }
         }
 
         fun cancel(ctx: Context) {

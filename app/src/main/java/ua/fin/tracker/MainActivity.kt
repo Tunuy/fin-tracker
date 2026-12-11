@@ -3,6 +3,9 @@ package ua.fin.tracker
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -54,18 +57,58 @@ class MainActivity : Activity() {
     private var status = ""
 
     // ---------- життєвий цикл ----------
+    private var ready = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        store = Store.get(this)
-        Notifier.ensureChannel(this)
-        build()
-        if (connected()) SyncJobService.schedule(this)
-        render()
+        // Якщо минулого разу застосунок вилетів, показуємо причину замість звичайного екрана
+        val crash = CrashLog.read(this)
+        if (crash != null) {
+            showCrash(crash)
+            return
+        }
+        try {
+            store = Store.get(this)
+            Notifier.ensureChannel(this)
+            build()
+            ready = true
+            if (connected()) SyncJobService.schedule(this)
+            render()
+        } catch (e: Throwable) {
+            ready = false
+            showCrash("Помилка запуску\n" + CrashLog.trace(e))
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        if (connected()) refresh(false)
+        if (ready && connected()) refresh(false)
+    }
+
+    private fun showCrash(trace: String) {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(dp(16), dp(24), dp(16), dp(16))
+        box.addView(text("Застосунок вилетів", 22f, true, RED))
+        box.addView(text("Зроби скриншот цього екрана й надішли його Claude. Або натисни «Скопіювати» і встав текст у чат.", 14f, false, GRAY))
+        val t = text(trace.take(4000), 11f, false, INK)
+        t.typeface = Typeface.MONOSPACE
+        t.setTextIsSelectable(true)
+        t.setPadding(0, dp(12), 0, dp(12))
+        box.addView(t)
+        box.addView(button("Скопіювати текст") {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("crash", trace))
+            toast("Скопійовано")
+        })
+        box.addView(button("Очистити й спробувати знову") {
+            CrashLog.clear(this)
+            recreate()
+        })
+        val sv = ScrollView(this)
+        sv.setBackgroundColor(BG)
+        sv.addView(box, ViewGroup.LayoutParams(MATCH, WRAP))
+        setContentView(sv)
     }
 
     private fun connected(): Boolean = store.meta("token") != null && store.meta("account") != null
@@ -147,6 +190,19 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
+        try {
+            renderInner()
+        } catch (e: Throwable) {
+            content.removeAllViews()
+            add(text("Помилка екрана. Зроби скриншот і надішли Claude:", 16f, true, RED))
+            val t = text(CrashLog.trace(e).take(3500), 11f, false, INK)
+            t.typeface = Typeface.MONOSPACE
+            t.setTextIsSelectable(true)
+            add(t)
+        }
+    }
+
+    private fun renderInner() {
         content.removeAllViews()
         val isConnected = connected()
         nav.visibility = if (isConnected) View.VISIBLE else View.GONE
