@@ -21,16 +21,19 @@ class Tx(
     val source: String,
     val amount: Long,
     val descr: String,
-    val category: String
+    val category: String,
+    val cur: String = "",
+    val orig: Long = 0L
 )
 
 /** Уся локальна база: операції, категорії, правила, налаштування. Суми - в копійках. */
-class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 3) {
+class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE tx(id TEXT PRIMARY KEY, ts INTEGER NOT NULL, source TEXT NOT NULL, " +
-                "amount INTEGER NOT NULL, descr TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '')"
+                "amount INTEGER NOT NULL, descr TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', " +
+                "cur TEXT NOT NULL DEFAULT '', orig INTEGER NOT NULL DEFAULT 0)"
         )
         db.execSQL("CREATE TABLE categories(name TEXT PRIMARY KEY, icon TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE rules(kw TEXT PRIMARY KEY, category TEXT NOT NULL)")
@@ -43,6 +46,10 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 3) {
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 3) db.execSQL(SUB_TABLE)
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE tx ADD COLUMN cur TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE tx ADD COLUMN orig INTEGER NOT NULL DEFAULT 0")
+        }
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE categories ADD COLUMN icon TEXT NOT NULL DEFAULT ''")
             for ((name, icon) in DEFAULT_ICONS) {
@@ -102,6 +109,15 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 3) {
 
     fun cashBalance(): Long {
         return readableDatabase.rawQuery("SELECT COALESCE(SUM(amount),0) FROM tx WHERE source='cash'", null).use { c ->
+            if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+    }
+
+    /** Готівка в одній валюті: "" (гривня), "USD", "EUR". Суми в копійках/центах. */
+    fun cashIn(cur: String): Long {
+        val sql = if (cur.isEmpty()) "SELECT COALESCE(SUM(amount),0) FROM tx WHERE source='cash' AND cur=''"
+        else "SELECT COALESCE(SUM(orig),0) FROM tx WHERE source='cash' AND cur=?"
+        return readableDatabase.rawQuery(sql, if (cur.isEmpty()) null else arrayOf(cur)).use { c ->
             if (c.moveToFirst()) c.getLong(0) else 0L
         }
     }
@@ -181,7 +197,10 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 3) {
 
     // ---------- операції ----------
     /** Повертає номер запису або -1, якщо така операція вже є. */
-    fun addTx(id: String, ts: Long, source: String, amount: Long, descr: String, category: String): Long {
+    fun addTx(
+        id: String, ts: Long, source: String, amount: Long, descr: String, category: String,
+        cur: String = "", orig: Long = 0L
+    ): Long {
         var cat = category.trim().lowercase()
         if (cat.isEmpty()) cat = autoCategory(descr)
         if (cat.isNotEmpty()) addCategory(cat)
@@ -192,6 +211,8 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 3) {
         cv.put("amount", amount)
         cv.put("descr", descr)
         cv.put("category", cat)
+        cv.put("cur", cur)
+        cv.put("orig", orig)
         return writableDatabase.insertWithOnConflict("tx", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
     }
 
@@ -207,14 +228,14 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 3) {
 
     private fun query(where: String, args: Array<String>, limit: Int): List<Tx> {
         val out = ArrayList<Tx>()
-        val sql = "SELECT rowid, id, ts, source, amount, descr, category FROM tx $where " +
+        val sql = "SELECT rowid, id, ts, source, amount, descr, category, cur, orig FROM tx $where " +
             "ORDER BY ts DESC, rowid DESC LIMIT $limit"
         readableDatabase.rawQuery(sql, args).use { c ->
             while (c.moveToNext()) {
                 out.add(
                     Tx(
                         c.getLong(0), c.getString(1), c.getLong(2), c.getString(3),
-                        c.getLong(4), c.getString(5), c.getString(6)
+                        c.getLong(4), c.getString(5), c.getString(6), c.getString(7), c.getLong(8)
                     )
                 )
             }

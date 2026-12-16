@@ -629,6 +629,7 @@ class MainActivity : Activity() {
         top.addView(text("›", 20f, false, pal.sub))
         c.addView(top)
         c.addView(text(Fmt.money(bal), 17f, true))
+        if (!isCard) for (f in foreignCash()) c.addView(text(f, 15f, true))
         if (n > 0) c.addView(text("Рахунків: $n", 11f, false, pal.sub))
         c.setOnClickListener {
             tab = src
@@ -704,6 +705,7 @@ class MainActivity : Activity() {
         val bc = card(18, 16)
         bc.addView(text("Усього", 13f, false, pal.sub))
         bc.addView(text(Fmt.money(bal), 30f, true))
+        if (!isCard) for (f in foreignCash()) bc.addView(text(f, 22f, true))
         if (isCard) bc.addView(text(store.meta("account_label") ?: "", 13f, false, pal.sub))
         if (!isCard) {
             val br = LinearLayout(this)
@@ -888,6 +890,10 @@ class MainActivity : Activity() {
         if (subAll > 0L) {
             c.addView(text("З них на додаткових рахунках: " + Fmt.money(subAll), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
         }
+        val fc = foreignCash()
+        if (fc.isNotEmpty()) {
+            c.addView(text("У т.ч. готівка: " + fc.joinToString(" · "), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
+        }
         c.addView(text("Витрати за місяць: " + Fmt.money(cardM + cashM), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
         c.addView(text("Доходи за місяць: " + Fmt.money(incomeM), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
         return c
@@ -1009,7 +1015,7 @@ class MainActivity : Activity() {
         title.maxLines = 2
         title.ellipsize = TextUtils.TruncateAt.END
         box.addView(title)
-        val amt = text(Fmt.signed(t.amount), 14f, true, if (t.amount > 0) pal.green else pal.ink)
+        val amt = text(Fmt.tx(t), 14f, true, if (t.amount > 0) pal.green else pal.ink)
         amt.maxLines = 1
         box.addView(amt)
         val catLabel = when {
@@ -1045,7 +1051,7 @@ class MainActivity : Activity() {
         items.add("➕ Нова категорія…")
         val checked = if (t.category.isEmpty()) 0 else cats.indexOf(t.category) + 1
         dlg()
-            .setTitle(Fmt.signed(t.amount) + " · " + t.descr)
+            .setTitle(Fmt.tx(t) + " · " + t.descr)
             .setSingleChoiceItems(items.toTypedArray(), checked) { d, which ->
                 d.dismiss()
                 when {
@@ -1089,7 +1095,7 @@ class MainActivity : Activity() {
     private fun confirmDeleteTx(t: Tx) {
         dlg()
             .setTitle("Видалити запис?")
-            .setMessage(Fmt.signed(t.amount) + " · " + t.descr)
+            .setMessage(Fmt.tx(t) + " · " + t.descr)
             .setPositiveButton("Видалити") { _, _ ->
                 store.deleteTx(t.n)
                 render()
@@ -1166,6 +1172,16 @@ class MainActivity : Activity() {
     private fun currencyOf(g: RadioGroup): String =
         (g.findViewById<RadioButton>(g.checkedRadioButtonId)?.tag as? String) ?: "UAH"
 
+    /** Залишки готівки в $ і € (лише ненульові), як текст. */
+    private fun foreignCash(): List<String> {
+        val out = ArrayList<String>()
+        for (cur in listOf("USD", "EUR")) {
+            val v = store.cashIn(cur)
+            if (v != 0L) out.add(Fmt.cur(cur, v))
+        }
+        return out
+    }
+
     /**
      * Переводить суму в копійки. Для $ і € бере курс Monobank (у фоні), потім викликає onDone на UI-потоці.
      * note - пояснення для опису операції, напр. " (5 $ × 41.50)"; для гривні порожнє.
@@ -1189,6 +1205,19 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    /**
+     * Для готівки: сума лишається у своїй валюті. onDone(cur, orig, kop):
+     * cur = "" для гривні або USD/EUR; orig - центи/копійки у цій валюті; kop - гривневий еквівалент для статистики.
+     */
+    private fun convertKeep(v: Double, curCode: String, onDone: (String, Long, Long) -> Unit) {
+        val orig = Math.round(v * 100)
+        if (curCode == "UAH") {
+            onDone("", orig, orig)
+            return
+        }
+        convert(v, curCode) { kop, _ -> onDone(curCode, orig, kop) }
     }
 
     private fun cashDialog() {
@@ -1243,9 +1272,12 @@ class MainActivity : Activity() {
                     val pos = spinner.selectedItemPosition
                     val cat = if (pos <= 0) "" else cats[pos - 1]
                     val base = note.text.toString().trim().ifEmpty { "Готівка" }
-                    convert(v, currencyOf(cur)) { kop0, n ->
-                        val kop = if (expense) -kop0 else kop0
-                        store.addTx("cash-" + System.nanoTime(), System.currentTimeMillis() / 1000, "cash", kop, base + n, cat)
+                    convertKeep(v, currencyOf(cur)) { c, orig0, kop0 ->
+                        val sg = if (expense) -1L else 1L
+                        store.addTx(
+                            "cash-" + System.nanoTime(), System.currentTimeMillis() / 1000, "cash",
+                            sg * kop0, base, cat, c, sg * orig0
+                        )
                         render()
                     }
                 }
@@ -1272,12 +1304,14 @@ class MainActivity : Activity() {
                 if (v == null || v < 0.0) {
                     toast("Введи суму")
                 } else {
-                    convert(v, currencyOf(cur)) { kop, _ ->
-                        val diff = kop - store.cashBalance()
-                        if (diff != 0L) {
+                    convertKeep(v, currencyOf(cur)) { c, orig, kop ->
+                        val diffOrig = orig - store.cashIn(c)
+                        if (diffOrig != 0L) {
+                            // гривневий еквівалент різниці - пропорційно до введеної суми
+                            val diffKop = if (c.isEmpty() || orig == 0L) diffOrig else Math.round(diffOrig.toDouble() * kop / orig)
                             store.addTx(
                                 "cash-" + System.nanoTime(), System.currentTimeMillis() / 1000,
-                                "cash", diff, Store.CORRECTION, ""
+                                "cash", diffKop, Store.CORRECTION, "", c, diffOrig
                             )
                         }
                         render()
@@ -1313,15 +1347,15 @@ class MainActivity : Activity() {
                 if (v == null || v <= 0.0) {
                     toast("Введи суму")
                 } else {
-                    convert(v, currencyOf(cur)) { kop, n ->
-                        if (kop > store.cashBalance()) {
-                            toast("Недостатньо готівки: є " + Fmt.money(store.cashBalance()))
+                    convertKeep(v, currencyOf(cur)) { c, orig, kop ->
+                        if (orig > store.cashIn(c)) {
+                            toast("Недостатньо готівки: є " + Fmt.cur(c, store.cashIn(c)))
                         } else {
                             store.addTx(
                                 "cash-" + System.nanoTime(), System.currentTimeMillis() / 1000,
-                                "cash", -kop, Store.TRANSFER + n, ""
+                                "cash", -kop, Store.TRANSFER, "", c, -orig
                             )
-                            toast("Переказано " + Fmt.money(kop))
+                            toast("Переказано " + Fmt.cur(c, orig))
                             render()
                         }
                     }
@@ -1508,7 +1542,7 @@ class MainActivity : Activity() {
         val msg = if (ops.isEmpty()) {
             "Операцій поки немає."
         } else {
-            ops.joinToString("\n") { Fmt.time(it.ts) + "  " + Fmt.signed(it.amount) + "  " + it.descr }
+            ops.joinToString("\n") { Fmt.time(it.ts) + "  " + Fmt.tx(it) + "  " + it.descr }
         }
         val ic = store.categoryIcons()[name] ?: ""
         dlg()

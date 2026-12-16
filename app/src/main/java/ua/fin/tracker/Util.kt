@@ -15,6 +15,20 @@ object Fmt {
 
     fun signed(kop: Long): String = (if (kop > 0) "+" else "") + money(kop)
 
+    /** Сума у валюті: 120 $, 50.50 €, для гривні - як money. minor = центи/копійки. */
+    fun cur(code: String, minor: Long): String {
+        if (code.isEmpty() || code == "UAH") return money(minor)
+        val abs = Math.abs(minor)
+        val whole = String.format(Locale.US, "%,d", abs / 100).replace(',', ' ')
+        val num = if (abs % 100 == 0L) whole else whole + "." + String.format(Locale.US, "%02d", abs % 100)
+        return (if (minor < 0) "−" else "") + num + " " + (if (code == "USD") "$" else "€")
+    }
+
+    fun curSigned(code: String, minor: Long): String = (if (minor > 0) "+" else "") + cur(code, minor)
+
+    /** Сума операції так, як її ввели: у доларах - в доларах. */
+    fun tx(t: Tx): String = curSigned(t.cur, if (t.cur.isEmpty()) t.amount else t.orig)
+
     fun time(ts: Long): String = SimpleDateFormat("dd.MM HH:mm", Locale.US).format(Date(ts * 1000))
 
     fun disp(s: String): String = if (s.isEmpty()) s else s.substring(0, 1).uppercase() + s.substring(1)
