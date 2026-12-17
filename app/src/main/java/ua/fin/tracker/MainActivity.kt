@@ -620,7 +620,7 @@ class MainActivity : Activity() {
     /** Шапка стовпчика: назва, баланс, натискання відкриває рахунки. */
     private fun columnHeader(src: String): View {
         val isCard = src == "card"
-        val bal = if (isCard) store.cardBalance() else store.cashBalance()
+        val bal = if (isCard) store.cardBalance() else store.cashIn("")
         val n = store.subs(src).size
         val c = card(12, 12)
         val top = LinearLayout(this)
@@ -699,7 +699,7 @@ class MainActivity : Activity() {
         head.layoutParams = lp(MATCH, WRAP, 0f, 0, 0, 0, 12)
         add(head)
 
-        val bal = if (isCard) store.cardBalance() else store.cashBalance()
+        val bal = if (isCard) store.cardBalance() else store.cashIn("")
         val subs = store.subs(src)
         val subSum = store.subTotal(src)
         val bc = card(18, 16)
@@ -874,7 +874,7 @@ class MainActivity : Activity() {
 
     private fun heroCard(): View {
         val cardBal = store.cardBalance()
-        val cashBal = store.cashBalance()
+        val cashBal = store.cashIn("")
         val c = LinearLayout(this)
         c.orientation = LinearLayout.VERTICAL
         c.setPadding(dp(20), dp(18), dp(20), dp(18))
@@ -898,7 +898,7 @@ class MainActivity : Activity() {
         }
         val fc = foreignCash()
         if (fc.isNotEmpty()) {
-            c.addView(text("У т.ч. готівка: " + fc.joinToString(" · "), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
+            c.addView(text("Ще готівкою: " + fc.joinToString(" · "), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
         }
         c.addView(text("Витрати за місяць: " + Fmt.money(cardM + cashM), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
         c.addView(text("Доходи за місяць: " + Fmt.money(incomeM), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
