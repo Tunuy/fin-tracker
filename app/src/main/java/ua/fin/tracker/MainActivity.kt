@@ -731,10 +731,8 @@ class MainActivity : Activity() {
             add(subRow(mainIcon, "Основний", bal - subSum, "", null))
         } else {
             add(subRow(mainIcon, "Основний", store.cashIn("") - subSum, "", null))
-            for (fc in listOf("USD", "EUR")) {
-                val v = store.cashIn(fc) - store.subTotalIn(src, fc)
-                if (v != 0L) add(subRow(mainIcon, "Основний", v, fc, null))
-            }
+            add(subRow("💵", "Долари", store.cashIn("USD") - store.subTotalIn(src, "USD"), "USD", null))
+            add(subRow("💶", "Євро", store.cashIn("EUR") - store.subTotalIn(src, "EUR"), "EUR", null))
         }
         for (sub in subs) add(subRow(if (sub.icon.isEmpty()) "📁" else sub.icon, Fmt.disp(sub.name), sub.amount, sub.cur) { subDialog(sub) })
         add(button("＋ Новий рахунок") { newSubDialog(src) })
@@ -836,7 +834,7 @@ class MainActivity : Activity() {
     }
 
     private fun subDialog(sub: Sub) {
-        val items = arrayOf("➕ Додати суму", "➖ Зняти суму", "✏️ Задати суму", "🗑 Видалити рахунок")
+        val items = arrayOf("➕ Додати суму", "➖ Зняти суму", "✏️ Задати суму", "💱 Змінити валюту рахунку", "🗑 Видалити рахунок")
         dlg()
             .setTitle(sub.icon + " " + Fmt.disp(sub.name) + " · " + Fmt.cur(sub.cur, sub.amount))
             .setItems(items) { _, which ->
@@ -857,6 +855,14 @@ class MainActivity : Activity() {
                         store.setSubAmount(sub.id, kop)
                         render()
                     }
+                    3 -> dlg()
+                        .setTitle("Валюта рахунку (суму не перераховую)")
+                        .setItems(arrayOf("₴ гривня", "$ долар", "€ євро")) { _, w ->
+                            store.setSubCur(sub.id, when (w) { 1 -> "USD"; 2 -> "EUR"; else -> "" })
+                            render()
+                        }
+                        .setNegativeButton("Скасувати", null)
+                        .show()
                     else -> dlg()
                         .setTitle("Видалити «" + Fmt.disp(sub.name) + "»?")
                         .setMessage("Гроші повернуться в основний рахунок.")

@@ -92,6 +92,10 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 5) {
         writableDatabase.execSQL("UPDATE accounts SET amount=? WHERE id=?", arrayOf<Any?>(amount, id))
     }
 
+    fun setSubCur(id: Long, cur: String) {
+        writableDatabase.execSQL("UPDATE accounts SET cur=? WHERE id=?", arrayOf<Any?>(cur, id))
+    }
+
     fun deleteSub(id: Long) {
         writableDatabase.execSQL("DELETE FROM accounts WHERE id=?", arrayOf<Any?>(id))
     }
