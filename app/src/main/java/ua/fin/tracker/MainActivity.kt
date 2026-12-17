@@ -902,6 +902,15 @@ class MainActivity : Activity() {
         }
         c.addView(text("Витрати за місяць: " + Fmt.money(cardM + cashM), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
         c.addView(text("Доходи за місяць: " + Fmt.money(incomeM), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
+        for ((fcur, pair) in store.foreignTotals(periodStart("month"))) {
+            c.addView(
+                text(
+                    "У " + (if (fcur == "USD") "доларах" else "євро") + " за місяць: −" + Fmt.cur(fcur, pair.first) +
+                        " / +" + Fmt.cur(fcur, pair.second),
+                    13f, false, Themes.withAlpha(Color.WHITE, 220)
+                )
+            )
+        }
         return c
     }
 
@@ -1453,8 +1462,25 @@ class MainActivity : Activity() {
         c.addView(top)
         add(c)
 
+        // Валютні витрати окремо, без перерахунку в гривні
+        for ((fcur, pair) in store.foreignTotals(since)) {
+            val fc = card()
+            fc.addView(text(if (fcur == "USD") "💵 У доларах" else "💶 У євро", 14f, true))
+            fc.addView(text("Витрати: " + Fmt.cur(fcur, pair.first) + " · Доходи: " + Fmt.cur(fcur, pair.second), 13f, false, pal.sub))
+            for ((cat, sum) in store.foreignCategoryTotals(since, fcur)) {
+                val nm = if (cat.isEmpty()) "Без категорії" else (icons[cat] ?: "") + " " + Fmt.disp(cat)
+                val ln = LinearLayout(this)
+                ln.orientation = LinearLayout.HORIZONTAL
+                ln.setPadding(0, dp(6), 0, 0)
+                ln.addView(text(nm.trim(), 14f, false), LinearLayout.LayoutParams(0, WRAP, 1f))
+                ln.addView(text(Fmt.cur(fcur, sum), 14f, true))
+                fc.addView(ln)
+            }
+            add(fc)
+        }
+
         if (rows.isEmpty()) {
-            add(text("У цьому періоді витрат ще немає.", 14f, false, pal.sub))
+            add(text("У цьому періоді витрат у гривнях ще немає.", 14f, false, pal.sub))
             return
         }
         add(sectionTitle("За категоріями"))

@@ -264,7 +264,7 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 5) {
             "COALESCE(SUM(CASE WHEN source='card' AND amount<0 THEN -amount END),0), " +
             "COALESCE(SUM(CASE WHEN source='cash' AND amount<0 THEN -amount END),0), " +
             "COALESCE(SUM(CASE WHEN amount>0 THEN amount END),0) " +
-            "FROM tx WHERE ts>=? AND descr!=? AND descr NOT LIKE ?"
+            "FROM tx WHERE ts>=? AND cur='' AND descr!=? AND descr NOT LIKE ?"
         return readableDatabase.rawQuery(sql, arrayOf(since.toString(), CORRECTION, "$TRANSFER%")).use { c ->
             if (c.moveToFirst()) Triple(c.getLong(0), c.getLong(1), c.getLong(2)) else Triple(0L, 0L, 0L)
         }
@@ -282,7 +282,7 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 5) {
             src = " AND source=?"
             args.add(source)
         }
-        val sql = "SELECT category, SUM(-amount) s FROM tx WHERE ts>=? AND amount<0 AND descr!=? " +
+        val sql = "SELECT category, SUM(-amount) s FROM tx WHERE ts>=? AND cur='' AND amount<0 AND descr!=? " +
             "AND descr NOT LIKE ?$src GROUP BY category ORDER BY s DESC"
         readableDatabase.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext()) out.add(c.getString(0) to c.getLong(1))
@@ -292,11 +292,34 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 5) {
 
     /** Скільки витрачено з рахунку (card / cash) від початку періоду. */
     fun spentBy(source: String, since: Long): Long {
-        val sql = "SELECT COALESCE(SUM(-amount),0) FROM tx WHERE source=? AND ts>=? AND amount<0 " +
+        val sql = "SELECT COALESCE(SUM(-amount),0) FROM tx WHERE source=? AND ts>=? AND cur='' AND amount<0 " +
             "AND descr!=? AND descr NOT LIKE ?"
         return readableDatabase.rawQuery(sql, arrayOf(source, since.toString(), CORRECTION, "$TRANSFER%")).use { c ->
             if (c.moveToFirst()) c.getLong(0) else 0L
         }
+    }
+
+    /** Витрати й доходи в $ і € окремо: валюта -> (витрати, доходи) в центах. */
+    fun foreignTotals(since: Long): Map<String, Pair<Long, Long>> {
+        val out = LinkedHashMap<String, Pair<Long, Long>>()
+        val sql = "SELECT cur, COALESCE(SUM(CASE WHEN orig<0 THEN -orig END),0), " +
+            "COALESCE(SUM(CASE WHEN orig>0 THEN orig END),0) FROM tx " +
+            "WHERE ts>=? AND cur!='' AND descr!=? AND descr NOT LIKE ? GROUP BY cur ORDER BY cur DESC"
+        readableDatabase.rawQuery(sql, arrayOf(since.toString(), CORRECTION, "$TRANSFER%")).use { c ->
+            while (c.moveToNext()) out[c.getString(0)] = c.getLong(1) to c.getLong(2)
+        }
+        return out
+    }
+
+    /** Витрати в одній валюті за категоріями (в центах). */
+    fun foreignCategoryTotals(since: Long, cur: String): List<Pair<String, Long>> {
+        val out = ArrayList<Pair<String, Long>>()
+        val sql = "SELECT category, SUM(-orig) s FROM tx WHERE ts>=? AND cur=? AND orig<0 AND descr!=? " +
+            "AND descr NOT LIKE ? GROUP BY category ORDER BY s DESC"
+        readableDatabase.rawQuery(sql, arrayOf(since.toString(), cur, CORRECTION, "$TRANSFER%")).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0) to c.getLong(1))
+        }
+        return out
     }
 
     /** Скільки операцій рахунку ще без категорії. */
