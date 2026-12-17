@@ -726,8 +726,17 @@ class MainActivity : Activity() {
         }
 
         add(sectionTitle("Рахунки"))
-        add(subRow(if (isCard) "💳" else "💵", "Основний", bal - subSum, null))
-        for (sub in subs) add(subRow(if (sub.icon.isEmpty()) "📁" else sub.icon, Fmt.disp(sub.name), sub.amount) { subDialog(sub) })
+        val mainIcon = if (isCard) "💳" else "💵"
+        if (isCard) {
+            add(subRow(mainIcon, "Основний", bal - subSum, "", null))
+        } else {
+            add(subRow(mainIcon, "Основний", store.cashIn("") - subSum, "", null))
+            for (fc in listOf("USD", "EUR")) {
+                val v = store.cashIn(fc) - store.subTotalIn(src, fc)
+                if (v != 0L) add(subRow(mainIcon, "Основний", v, fc, null))
+            }
+        }
+        for (sub in subs) add(subRow(if (sub.icon.isEmpty()) "📁" else sub.icon, Fmt.disp(sub.name), sub.amount, sub.cur) { subDialog(sub) })
         add(button("＋ Новий рахунок") { newSubDialog(src) })
         val note = text(
             "Суми рахунків входять у баланс " + (if (isCard) "картки" else "готівки") +
@@ -738,7 +747,7 @@ class MainActivity : Activity() {
         add(note)
     }
 
-    private fun subRow(icon: String, name: String, amount: Long, onClick: (() -> Unit)?): View {
+    private fun subRow(icon: String, name: String, amount: Long, cur: String, onClick: (() -> Unit)?): View {
         val c = card(14, 12)
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
@@ -750,7 +759,7 @@ class MainActivity : Activity() {
         iv.background = circle(Themes.withAlpha(pal.accent, 40))
         row.addView(iv, lp(dp(46), dp(46), 0f, 0, 0, 12, 0))
         row.addView(text(name, 16f, true), LinearLayout.LayoutParams(0, WRAP, 1f))
-        row.addView(text(Fmt.money(amount), 16f, true, if (amount < 0) pal.red else pal.ink))
+        row.addView(text(Fmt.cur(cur, amount), 16f, true, if (amount < 0) pal.red else pal.ink))
         if (onClick != null) {
             val arrow = text("›", 24f, false, pal.sub)
             arrow.setPadding(dp(8), 0, 0, 0)
@@ -761,16 +770,14 @@ class MainActivity : Activity() {
         return c
     }
 
-    /** Одне поле суми з вибором валюти. onKop отримує суму в копійках (для $ і € - за курсом). */
-    private fun amountDialog(title: String, hint: String, allowZero: Boolean, onKop: (Long) -> Unit) {
+    /** Одне поле суми у фіксованій валюті рахунку (без перерахунку). onMinor - копійки/центи. */
+    private fun amountDialog(title: String, hint: String, allowZero: Boolean, cur: String, onMinor: (Long) -> Unit) {
         val et = EditText(this)
         et.hint = hint
         et.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        val cur = currencyGroup()
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(dp(20), dp(8), dp(20), 0)
-        box.addView(cur)
         box.addView(et, LinearLayout.LayoutParams(MATCH, WRAP))
         dlg()
             .setTitle(title)
@@ -780,7 +787,7 @@ class MainActivity : Activity() {
                 if (v == null || v < 0.0 || (v == 0.0 && !allowZero)) {
                     toast("Введи суму")
                 } else {
-                    convert(v, currencyOf(cur)) { kop, _ -> onKop(kop) }
+                    onMinor(Math.round(v * 100))
                 }
             }
             .setNegativeButton("Скасувати", null)
@@ -819,10 +826,9 @@ class MainActivity : Activity() {
                 } else if (v == null || v < 0.0) {
                     toast("Некоректна сума")
                 } else {
-                    convert(v, currencyOf(cur)) { kop, _ ->
-                        store.addSub(parent, n, picked[0], kop)
-                        render()
-                    }
+                    val code = currencyOf(cur)
+                    store.addSub(parent, n, picked[0], Math.round(v * 100), if (code == "UAH") "" else code)
+                    render()
                 }
             }
             .setNegativeButton("Скасувати", null)
@@ -832,22 +838,22 @@ class MainActivity : Activity() {
     private fun subDialog(sub: Sub) {
         val items = arrayOf("➕ Додати суму", "➖ Зняти суму", "✏️ Задати суму", "🗑 Видалити рахунок")
         dlg()
-            .setTitle(sub.icon + " " + Fmt.disp(sub.name) + " · " + Fmt.money(sub.amount))
+            .setTitle(sub.icon + " " + Fmt.disp(sub.name) + " · " + Fmt.cur(sub.cur, sub.amount))
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> amountDialog("Додати до «" + Fmt.disp(sub.name) + "»", "Сума", false) { kop ->
+                    0 -> amountDialog("Додати до «" + Fmt.disp(sub.name) + "»", "Сума", false, sub.cur) { kop ->
                         store.setSubAmount(sub.id, sub.amount + kop)
                         render()
                     }
-                    1 -> amountDialog("Зняти з «" + Fmt.disp(sub.name) + "»", "Сума", false) { kop ->
+                    1 -> amountDialog("Зняти з «" + Fmt.disp(sub.name) + "»", "Сума", false, sub.cur) { kop ->
                         if (kop > sub.amount) {
-                            toast("На рахунку лише " + Fmt.money(sub.amount))
+                            toast("На рахунку лише " + Fmt.cur(sub.cur, sub.amount))
                         } else {
                             store.setSubAmount(sub.id, sub.amount - kop)
                             render()
                         }
                     }
-                    2 -> amountDialog("Сума на «" + Fmt.disp(sub.name) + "»", "Скільки зараз", true) { kop ->
+                    2 -> amountDialog("Сума на «" + Fmt.disp(sub.name) + "»", "Скільки зараз", true, sub.cur) { kop ->
                         store.setSubAmount(sub.id, kop)
                         render()
                     }

@@ -11,7 +11,8 @@ class Sub(
     val parent: String,
     val name: String,
     val icon: String,
-    val amount: Long
+    val amount: Long,
+    val cur: String = ""
 )
 
 class Tx(
@@ -27,7 +28,7 @@ class Tx(
 )
 
 /** Уся локальна база: операції, категорії, правила, налаштування. Суми - в копійках. */
-class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 4) {
+class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 5) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -39,6 +40,7 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 4) {
         db.execSQL("CREATE TABLE rules(kw TEXT PRIMARY KEY, category TEXT NOT NULL)")
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
         db.execSQL(SUB_TABLE)
+        db.execSQL(SUB_CUR)
         for ((name, icon) in DEFAULT_ICONS) {
             db.execSQL("INSERT INTO categories(name, icon) VALUES(?,?)", arrayOf<Any?>(name, icon))
         }
@@ -46,6 +48,7 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 4) {
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 3) db.execSQL(SUB_TABLE)
+        if (oldVersion < 5) db.execSQL(SUB_CUR)
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE tx ADD COLUMN cur TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE tx ADD COLUMN orig INTEGER NOT NULL DEFAULT 0")
@@ -62,23 +65,26 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 4) {
     fun subs(parent: String): List<Sub> {
         val out = ArrayList<Sub>()
         readableDatabase.rawQuery(
-            "SELECT id, parent, name, icon, amount FROM accounts WHERE parent=? ORDER BY id", arrayOf(parent)
+            "SELECT id, parent, name, icon, amount, cur FROM accounts WHERE parent=? ORDER BY id", arrayOf(parent)
         ).use { c ->
-            while (c.moveToNext()) out.add(Sub(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4)))
+            while (c.moveToNext()) out.add(Sub(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getString(5)))
         }
         return out
     }
 
-    fun subTotal(parent: String): Long {
+    fun subTotal(parent: String): Long = subTotalIn(parent, "")
+
+    /** Сума додаткових рахунків в одній валюті ("" - гривня). */
+    fun subTotalIn(parent: String, cur: String): Long {
         return readableDatabase.rawQuery(
-            "SELECT COALESCE(SUM(amount),0) FROM accounts WHERE parent=?", arrayOf(parent)
+            "SELECT COALESCE(SUM(amount),0) FROM accounts WHERE parent=? AND cur=?", arrayOf(parent, cur)
         ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
     }
 
-    fun addSub(parent: String, name: String, icon: String, amount: Long) {
+    fun addSub(parent: String, name: String, icon: String, amount: Long, cur: String = "") {
         writableDatabase.execSQL(
-            "INSERT INTO accounts(parent, name, icon, amount) VALUES(?,?,?,?)",
-            arrayOf<Any?>(parent, name, icon, amount)
+            "INSERT INTO accounts(parent, name, icon, amount, cur) VALUES(?,?,?,?,?)",
+            arrayOf<Any?>(parent, name, icon, amount, cur)
         )
     }
 
@@ -303,6 +309,8 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 4) {
 
     companion object {
         const val CORRECTION = "Корекція готівки"
+
+        private const val SUB_CUR = "ALTER TABLE accounts ADD COLUMN cur TEXT NOT NULL DEFAULT ''"
 
         private const val SUB_TABLE = "CREATE TABLE IF NOT EXISTS accounts(id INTEGER PRIMARY KEY AUTOINCREMENT, " +
             "parent TEXT NOT NULL, name TEXT NOT NULL, icon TEXT NOT NULL DEFAULT '', amount INTEGER NOT NULL DEFAULT 0)"
