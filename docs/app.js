@@ -67,6 +67,12 @@ function toast(t) {
 
 // ---------- операції ----------
 const isSys = t => t.descr === CORRECTION || t.descr.startsWith(TRANSFER);
+// Чи враховується операція у витратах/доходах, звітах і «Безпечному дні».
+// t.skip: true - «просто переказ», false - користувач сказав рахувати, нема - як за замовчуванням.
+const counted = t => t.skip === undefined ? !isSys(t) : !t.skip;
+// Схоже на переказ: службові записи, перекази між картками (MCC 4829), зняття готівки або слова в описі.
+const TRANSFER_RE = /переказ|на картку|з картки|на рахунок|поповнення|з гривневого|з доларового|з єврового|transfer/i;
+const looksTransfer = t => isSys(t) || t.mcc === 4829 || t.mcc === 6011 || TRANSFER_RE.test(t.descr || '');
 function autoCat(descr) {
   const d = descr.toLowerCase();
   const kws = Object.keys(S.rules).sort((a, b) => b.length - a.length);
@@ -89,7 +95,7 @@ function cardIn(cur) {
 function totals(since) { // по валютах: витрати/доходи, без службових записів
   const out = {};
   for (const t of S.tx) {
-    if (t.ts < since || isSys(t)) continue;
+    if (t.ts < since || !counted(t)) continue;
     const o = out[t.cur] || (out[t.cur] = { exp: 0, inc: 0, cats: {} });
     if (t.amt < 0) { o.exp += -t.amt; o.cats[t.cat] = (o.cats[t.cat] || 0) + -t.amt; } else o.inc += t.amt;
   }
@@ -135,7 +141,7 @@ async function sync() {
       if (!st) continue;
       let maxTs = S.lastTs[a.id] || 0;
       for (const t of st) {
-        if (addTx({ id: t.id, ts: t.time, src: 'card', acc: a.id, amt: t.amount, cur: a.cur, descr: t.description || '', cat: '' })) n++;
+        if (addTx({ id: t.id, ts: t.time, src: 'card', acc: a.id, amt: t.amount, cur: a.cur, descr: t.description || '', cat: '', mcc: t.mcc || 0 })) n++;
         if (t.time > maxTs) maxTs = t.time;
       }
       S.lastTs[a.id] = maxTs || now;
@@ -222,33 +228,54 @@ function iconSheet(title, current, cb) {
   $('#cancel').onclick = closeSheet;
   $('#ico').onclick = ev => { const b = ev.target.closest('button'); if (!b) return; closeSheet(); cb(b.dataset.e); };
 }
+// Тап по доходу чи переказу: спершу питаємо, рахувати його чи це просто переказ.
+function kindSheet(id) {
+  const t = S.tx.find(x => x.id === id); if (!t) return;
+  const out = t.amt < 0, now = counted(t);
+  openSheet('<h3>' + esc(signed(t.amt, t.cur)) + ' · ' + esc(t.descr || '—') + '</h3><div class="list" id="kindlist">' +
+    '<button class="item" data-k="count">' + (out ? '💸 Витрата' : '💰 Дохід') + (now ? ' ✓' : '') + '<div class="sub">' + (out ? 'Рахується у витратах, звітах і «Безпечному дні»' : 'Рахується в доходах і звітах') + '</div></button>' +
+    '<button class="item" data-k="skip">🔁 Просто переказ' + (now ? '' : ' ✓') + '<div class="sub">Ніде не враховується, зокрема в «Безпечному дні»</div></button></div>' +
+    (t.src === 'cash' ? '<button class="btn danger" id="del">🗑 Видалити операцію</button>' : '') +
+    '<button class="btn alt" id="cancel">Закрити</button>');
+  $('#cancel').onclick = closeSheet;
+  if (t.src === 'cash') $('#del').onclick = () => { S.tx = S.tx.filter(x => x.id !== id); save(); closeSheet(); render(); };
+  $('#kindlist').onclick = e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.k === 'skip') { t.skip = true; save(); closeSheet(); render(); toast('Не враховується'); return; }
+    t.skip = false; save(); render(); catSheet(id);
+  };
+}
+function txTap(id) {
+  const t = S.tx.find(x => x.id === id); if (!t) return;
+  if (t.amt > 0 || looksTransfer(t) || !counted(t)) kindSheet(id); else catSheet(id);
+}
 function catSheet(id) {
   const t = S.tx.find(x => x.id === id); if (!t) return;
-  if (isSys(t)) { toast('Це не витрата, категорія не потрібна'); if (t.src !== 'cash') return; }
   const word = (t.descr.toLowerCase().match(/[a-zа-яіїєґ0-9']{3,}/i) || [''])[0];
   openSheet('<h3>' + esc(signed(t.amt, t.cur)) + ' · ' + esc(t.descr || '—') + '</h3><div class="list" id="catlist">' +
     '<button class="item" data-c="">— без категорії</button>' +
     Object.keys(S.cats).sort().map(c => '<button class="item" data-c="' + esc(c) + '">' + esc((S.cats[c] || '🏷') + ' ' + disp(c)) + '</button>').join('') +
-    '<button class="item" data-new="1">＋ Нова категорія</button></div>' +
-    (isSys(t) ? '' : '<label class="chk"><input type="checkbox" id="rule" checked> Запам’ятати слово для схожих операцій:</label><input id="kw" value="' + esc(word) + '">') +
+    '<button class="item" data-new="1">＋ Нова категорія</button>' +
+    '<button class="item" data-skip="1">🔁 Це просто переказ (не враховувати)</button></div>' +
+    '<label class="chk"><input type="checkbox" id="rule" checked> Запам’ятати слово для схожих операцій:</label><input id="kw" value="' + esc(word) + '">' +
     (t.src === 'cash' ? '<button class="btn danger" id="del">🗑 Видалити операцію</button>' : '') +
     '<button class="btn alt" id="cancel">Закрити</button>');
   $('#cancel').onclick = closeSheet;
   if (t.src === 'cash') $('#del').onclick = () => { S.tx = S.tx.filter(x => x.id !== id); save(); closeSheet(); render(); };
   $('#catlist').onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.skip) { t.skip = true; save(); closeSheet(); render(); toast('Не враховується'); return; }
     let cat = b.dataset.c;
     if (b.dataset.new) {
       cat = (prompt('Назва категорії') || '').trim().toLowerCase();
       if (!cat) return;
       if (!(cat in S.cats)) S.cats[cat] = '';
     }
-    if (isSys(t)) return;
-    t.cat = cat;
+    t.cat = cat; t.skip = false;
     const kw = $('#kw') && $('#rule') && $('#rule').checked ? $('#kw').value.trim().toLowerCase() : '';
     if (cat && kw) {
       S.rules[kw] = cat;
-      for (const x of S.tx) if (!x.cat && !isSys(x) && x.descr.toLowerCase().includes(kw)) x.cat = cat;
+      for (const x of S.tx) if (!x.cat && counted(x) && x.descr.toLowerCase().includes(kw)) x.cat = cat;
     }
     save(); closeSheet(); render();
   };
@@ -261,9 +288,9 @@ const balLines = (src, big) => CURS.map(c => {
 }).join('');
 
 function txCell(t) {
-  const sys = isSys(t);
+  const sys = !counted(t);
   const emoji = sys ? '🔁 ' : (t.cat ? (S.cats[t.cat] || '🏷') + ' ' : '');
-  const lab = sys ? 'не витрата' : (t.cat ? disp(t.cat) : 'Без категорії');
+  const lab = sys ? 'переказ, не враховується' : (t.cat ? disp(t.cat) : 'Без категорії');
   return '<div class="tx" data-tx="' + esc(t.id) + '"><div class="t">' + emoji + esc(t.descr || '—') + '</div>' +
     '<div class="a ' + (t.amt > 0 ? 'pos' : 'neg') + '">' + esc(signed(t.amt, t.cur)) + '</div>' +
     '<div class="s ' + (!t.cat && !sys ? 'warn' : '') + '">' + hhmm(t.ts) + ' · ' + esc(lab) + '</div></div>';
@@ -317,7 +344,7 @@ function renderHome() {
   return '<div class="row" style="margin-bottom:12px"><div class="grow"><div class="sub">' + esc(mon) + '</div><h1>Мої фінанси</h1></div><button class="round" data-act="sync">⟳</button></div>' +
     hero + safeDay() + '<div class="sub" id="status" style="margin:0 4px 10px">' + esc(S.status) + '</div>' +
     '<div class="cols">' + column('card') + column('cash') + '</div>' +
-    '<div class="sub" style="padding:8px 4px">Натисни на операцію, щоб обрати категорію. Натисни на «Готівка», щоб вказати суму чи зробити переказ на картку.</div>';
+    '<div class="sub" style="padding:8px 4px">Натисни на операцію, щоб обрати категорію або позначити її як просто переказ. Натисни на «Готівка», щоб вказати суму чи зробити переказ на картку.</div>';
 }
 function renderReports() {
   const t = totals(periodStart(period));
@@ -418,7 +445,7 @@ document.addEventListener('click', e => {
   const d = el.dataset;
   if (d.act) actions[d.act]();
   else if (d.tab) { tab = d.tab; render(); window.scrollTo(0, 0); }
-  else if (d.tx) catSheet(d.tx);
+  else if (d.tx) txTap(d.tx);
   else if (d.col) { if (d.col === 'cash') cashMenu(); else toast('Баланс картки підтягується з Monobank'); }
   else if (d.p) { period = d.p; render(); }
   else if (d.delcat) { if (confirm('Видалити категорію «' + d.delcat + '»? Операції стануть без категорії.')) { delete S.cats[d.delcat]; S.tx.forEach(t => { if (t.cat === d.delcat) t.cat = ''; }); for (const k of Object.keys(S.rules)) if (S.rules[k] === d.delcat) delete S.rules[k]; save(); render(); } }
@@ -433,4 +460,4 @@ if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !FAS
 if ('serviceWorker' in navigator && !FAST) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!window.__reloaded) { window.__reloaded = true; location.reload(); } });
 render();
 if (S.token) sync();
-window.__app = { S: () => S, sync, render, cashIn, cardIn, totals };
+window.__app = { S: () => S, sync, render, cashIn, cardIn, totals, counted };
