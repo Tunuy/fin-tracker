@@ -265,6 +265,11 @@ function txCell(t) {
 function column(src) {
   const list = recent(src, 30);
   let h = '<div><div class="card colhead" data-col="' + src + '"><div class="row"><b class="grow">' + (src === 'card' ? '💳 Картка' : '💵 Готівка') + '</b><span class="sub">' + (src === 'cash' ? '⋯' : '') + '</span></div>' + balLines(src) + '</div>';
+  if (src === 'card' && S.jars.length) {
+    h += '<div class="card" style="padding:10px 12px"><div class="sub" style="margin-bottom:4px">🏺 Накопичення</div>' +
+      S.jars.map(j => '<div style="padding:5px 0"><div class="sub" style="color:var(--ink);font-size:13px">' + esc(j.title) + '</div><div class="amt" style="font-size:15px">' + esc(money(j.bal, j.cur)) + '</div>' +
+        (j.goal ? '<div class="bar"><i style="width:' + Math.min(100, Math.round(j.bal * 100 / j.goal)) + '%"></i></div>' : '') + '</div>').join('') + '</div>';
+  }
   if (!list.length) return h + '<div class="sub" style="padding:0 4px">Поки порожньо</div></div>';
   let i = 0;
   while (i < list.length) {
@@ -296,6 +301,8 @@ function renderHome() {
     const v = cardIn(c) + cashIn(c);
     if (v !== 0) hero += '<div style="font-size:18px;font-weight:600;opacity:1">' + esc(money(v, c)) + '</div>';
   }
+  const jarLine = CURS.filter(c => S.jars.some(j => j.cur === c)).map(c => money(S.jars.filter(j => j.cur === c).reduce((a, j) => a + j.bal, 0), c)).join(' · ');
+  if (jarLine) hero += '<div style="margin-top:6px">🏺 Накопичення в банках: ' + esc(jarLine) + '</div>';
   const u = tm.UAH || { exp: 0, inc: 0 };
   hero += '<div style="margin-top:6px">Витрати за місяць: ' + esc(money(u.exp)) + '</div><div>Доходи за місяць: ' + esc(money(u.inc)) + '</div>';
   for (const c of ['USD', 'EUR']) if (tm[c]) hero += '<div>У ' + (c === 'USD' ? 'доларах' : 'євро') + ': −' + esc(money(tm[c].exp, c)) + ' / +' + esc(money(tm[c].inc, c)) + '</div>';
