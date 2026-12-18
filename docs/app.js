@@ -429,7 +429,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && S.token && Date.now() / 1000 - S.synced > 300) sync();
 });
 window.addEventListener('error', e => { toast('Помилка: ' + e.message); });
-if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !FAST) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !FAST) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+if ('serviceWorker' in navigator && !FAST) navigator.serviceWorker.addEventListener('controllerchange', () => { if (!window.__reloaded) { window.__reloaded = true; location.reload(); } });
 render();
 if (S.token) sync();
 window.__app = { S: () => S, sync, render, cashIn, cardIn, totals };
