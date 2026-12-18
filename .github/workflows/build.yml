@@ -3,6 +3,7 @@ name: Build APK
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', 'proxy/**']
   workflow_dispatch:
 
 permissions:

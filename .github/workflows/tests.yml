@@ -3,6 +3,7 @@ name: Tests
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', 'proxy/**']
   workflow_dispatch:
 
 jobs:
