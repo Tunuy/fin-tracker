@@ -45,8 +45,19 @@ private val SLICE: List<Int> = listOf(
 private val GRAY_SLICE: Int = 0xFF9AA5A0.toInt()
 
 private val EMOJIS: List<String> = listOf(
-    "🍔", "🛒", "🚌", "🚕", "🏠", "💡", "📱", "🎮", "🎬", "☕", "🍕", "🛍️",
-    "👕", "💊", "🏥", "🎁", "✈️", "📚", "🐶", "💇", "🏋️", "🔧", "💰", "📦"
+    "🍔", "🍕", "🍟", "🌮", "🍣", "🍜", "🥗", "🍎",
+    "🥖", "🍰", "🍫", "🍦", "☕", "🍺", "🍷", "🥤",
+    "🛒", "🛍️", "👕", "👟", "👗", "💄", "💇", "💍",
+    "🚌", "🚕", "🚗", "⛽", "🚇", "🚲", "🛵", "✈️",
+    "🚆", "🚢", "🏨", "🏖️", "🗺️", "🏠", "🛋️", "💡",
+    "🔌", "🚿", "🧹", "🔧", "🔨", "📱", "💻", "🎧",
+    "📷", "🖥️", "🎮", "🎬", "🎵", "🎤", "🎲", "⚽",
+    "🏀", "🎾", "🏋️", "🧘", "🎨", "📚", "🎓", "✏️",
+    "🧸", "🎁", "🎂", "🎉", "💐", "💊", "🏥", "🦷",
+    "👓", "🩺", "🧴", "🐶", "🐱", "🐟", "🌳", "🌱",
+    "🚬", "🧾", "💳", "💰", "💵", "💶", "🏦", "📈",
+    "💼", "📦", "📮", "🔒", "⭐", "❤️", "🛡️", "🧰",
+    "⚙️", "🌐", "📞", "❓"
 )
 
 class MainActivity : Activity() {
@@ -273,32 +284,42 @@ class MainActivity : Activity() {
         return box
     }
 
-    private fun emojiPicker(sel: Array<String>): HorizontalScrollView {
-        val hs = HorizontalScrollView(this)
-        hs.isHorizontalScrollBarEnabled = false
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
+    /** Сітка іконок з прокруткою: тап обирає іконку. */
+    private fun emojiPicker(sel: Array<String>): View {
+        val sv = ScrollView(this)
+        val grid = LinearLayout(this)
+        grid.orientation = LinearLayout.VERTICAL
         val views = ArrayList<TextView>()
         fun paint() {
             for (v in views) {
                 v.background = if (v.text.toString() == sel[0]) circle(Themes.withAlpha(pal.accent, 80)) else null
             }
         }
-        for (e in EMOJIS) {
-            val t = TextView(this)
-            t.text = e
-            t.textSize = 24f
-            t.gravity = Gravity.CENTER
-            t.setOnClickListener {
-                sel[0] = e
-                paint()
+        val perRow = 7
+        var i = 0
+        while (i < EMOJIS.size) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            for (k in i until Math.min(i + perRow, EMOJIS.size)) {
+                val e = EMOJIS[k]
+                val t = TextView(this)
+                t.text = e
+                t.textSize = 24f
+                t.gravity = Gravity.CENTER
+                t.setOnClickListener {
+                    sel[0] = e
+                    paint()
+                }
+                views.add(t)
+                row.addView(t, lp(0, dp(44), 1f, 1, 1, 1, 1))
             }
-            views.add(t)
-            row.addView(t, lp(dp(44), dp(44), 0f, 2, 2, 2, 2))
+            grid.addView(row)
+            i += perRow
         }
         paint()
-        hs.addView(row)
-        return hs
+        sv.addView(grid)
+        sv.layoutParams = LinearLayout.LayoutParams(MATCH, dp(270))
+        return sv
     }
 
     // ---------- екран помилки ----------
@@ -1543,6 +1564,7 @@ class MainActivity : Activity() {
             iv.textSize = 22f
             iv.gravity = Gravity.CENTER
             iv.background = circle(Themes.withAlpha(pal.accent, 40))
+            iv.setOnClickListener { iconDialog(name) }
             row.addView(iv, lp(dp(46), dp(46), 0f, 0, 0, 12, 0))
             val col = LinearLayout(this)
             col.orientation = LinearLayout.VERTICAL

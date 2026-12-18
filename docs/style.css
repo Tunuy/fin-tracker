@@ -37,3 +37,4 @@ nav button span{font-size:22px}nav button.on{color:var(--accent)}
 .list button.item{display:flex;width:100%;text-align:left;background:none;border:0;border-top:1px solid var(--line);padding:13px 4px;gap:10px;align-items:center}
 .list button.item:first-child{border-top:0}
 label.chk{display:flex;gap:8px;align-items:center;margin-top:12px;font-size:14px}label.chk input{width:auto;margin:0}
+.grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin:8px 0}.grid button{border:0;background:none;border-radius:12px;font-size:26px;padding:6px 0}.grid button.on{background:color-mix(in srgb,var(--accent) 30%,transparent)}

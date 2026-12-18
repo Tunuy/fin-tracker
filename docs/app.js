@@ -6,6 +6,7 @@ const CODE = { 980: 'UAH', 840: 'USD', 978: 'EUR' };
 const CURS = ['UAH', 'USD', 'EUR'];
 const CORRECTION = 'Корекція готівки';
 const TRANSFER = 'Переказ на картку';
+const EMOJIS = ["🍔", "🍕", "🍟", "🌮", "🍣", "🍜", "🥗", "🍎", "🥖", "🍰", "🍫", "🍦", "☕", "🍺", "🍷", "🥤", "🛒", "🛍️", "👕", "👟", "👗", "💄", "💇", "💍", "🚌", "🚕", "🚗", "⛽", "🚇", "🚲", "🛵", "✈️", "🚆", "🚢", "🏨", "🏖️", "🗺️", "🏠", "🛋️", "💡", "🔌", "🚿", "🧹", "🔧", "🔨", "📱", "💻", "🎧", "📷", "🖥️", "🎮", "🎬", "🎵", "🎤", "🎲", "⚽", "🏀", "🎾", "🏋️", "🧘", "🎨", "📚", "🎓", "✏️", "🧸", "🎁", "🎂", "🎉", "💐", "💊", "🏥", "🦷", "👓", "🩺", "🧴", "🐶", "🐱", "🐟", "🌳", "🌱", "🚬", "🧾", "💳", "💰", "💵", "💶", "🏦", "📈", "💼", "📦", "📮", "🔒", "⭐", "❤️", "🛡️", "🧰", "⚙️", "🌐", "📞", "❓"];
 const FAST = !!window.__FAST__; // для автотестів
 
 const $ = (s, e) => (e || document).querySelector(s);
@@ -216,6 +217,11 @@ function cashMenu() {
   openSheet('<h3>💵 Готівка</h3><div class="list"><button class="item" id="m1">✏️ Вказати суму</button><button class="item" id="m2">🔁 Переказ на картку</button></div><button class="btn alt" id="cancel">Закрити</button>');
   $('#m1').onclick = setCashSheet; $('#m2').onclick = transferSheet; $('#cancel').onclick = closeSheet;
 }
+function iconSheet(title, current, cb) {
+  openSheet('<h3>' + esc(title) + '</h3><div class="grid" id="ico">' + EMOJIS.map(e => '<button type="button" data-e="' + e + '" class="' + (e === current ? 'on' : '') + '">' + e + '</button>').join('') + '</div><button class="btn alt" id="cancel">Скасувати</button>');
+  $('#cancel').onclick = closeSheet;
+  $('#ico').onclick = ev => { const b = ev.target.closest('button'); if (!b) return; closeSheet(); cb(b.dataset.e); };
+}
 function catSheet(id) {
   const t = S.tx.find(x => x.id === id); if (!t) return;
   if (isSys(t)) { toast('Це не витрата, категорія не потрібна'); if (t.src !== 'cash') return; }
@@ -334,7 +340,7 @@ function renderCats() {
   const mt = (totals(periodStart('month')).UAH || { cats: {} }).cats;
   let h = '<h1>Категорії</h1><div class="sub" style="margin-bottom:8px">Це як папки: обираєш категорію для операції одним тапом.</div><div class="card list">';
   for (const c of Object.keys(S.cats).sort()) {
-    h += '<div class="row" style="padding:10px 0;border-top:1px solid var(--line)"><span style="font-size:22px">' + esc(S.cats[c] || '🏷') + '</span><div class="grow"><b>' + esc(disp(c)) + '</b><div class="sub">Цього місяця: ' + esc(money(mt[c] || 0)) + '</div></div><button class="round" data-delcat="' + esc(c) + '" style="font-size:16px">🗑</button></div>';
+    h += '<div class="row" style="padding:10px 0;border-top:1px solid var(--line)"><button class="round" data-icon="' + esc(c) + '" style="font-size:22px">' + esc(S.cats[c] || '🏷') + '</button><div class="grow"><b>' + esc(disp(c)) + '</b><div class="sub">Цього місяця: ' + esc(money(mt[c] || 0)) + '</div></div><button class="round" data-delcat="' + esc(c) + '" style="font-size:16px">🗑</button></div>';
   }
   h += '</div><button class="btn" data-act="addcat">＋ Нова категорія</button><h2>Правила</h2><div class="card">';
   const rs = Object.entries(S.rules);
@@ -397,8 +403,7 @@ const actions = {
   proxy: () => { const v = prompt('Адреса проксі (порожньо - напряму)', S.proxy || ''); if (v !== null) { S.proxy = v.trim(); save(); toast('Збережено'); } },
   addcat: () => {
     const n = (prompt('Назва категорії') || '').trim().toLowerCase(); if (!n) return;
-    const ic = (prompt('Іконка (емодзі, можна пусто)') || '').trim();
-    if (!(n in S.cats) || ic) S.cats[n] = ic; save(); render();
+    iconSheet('Іконка для «' + disp(n) + '»', S.cats[n] || EMOJIS[0], e => { S.cats[n] = e; save(); render(); });
   },
   export: () => download('fin-backup.json', JSON.stringify(Object.assign({}, S, { token: '' }))),
   import: () => {
@@ -408,7 +413,7 @@ const actions = {
   }
 };
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-act],[data-tab],[data-tx],[data-col],[data-p],[data-delcat],[data-delrule]');
+  const el = e.target.closest('[data-act],[data-tab],[data-tx],[data-col],[data-p],[data-delcat],[data-delrule],[data-icon]');
   if (!el || e.target.closest('#sheet')) return;
   const d = el.dataset;
   if (d.act) actions[d.act]();
@@ -417,6 +422,7 @@ document.addEventListener('click', e => {
   else if (d.col) { if (d.col === 'cash') cashMenu(); else toast('Баланс картки підтягується з Monobank'); }
   else if (d.p) { period = d.p; render(); }
   else if (d.delcat) { if (confirm('Видалити категорію «' + d.delcat + '»? Операції стануть без категорії.')) { delete S.cats[d.delcat]; S.tx.forEach(t => { if (t.cat === d.delcat) t.cat = ''; }); for (const k of Object.keys(S.rules)) if (S.rules[k] === d.delcat) delete S.rules[k]; save(); render(); } }
+  else if (d.icon) iconSheet('Іконка для «' + disp(d.icon) + '»', S.cats[d.icon], e => { S.cats[d.icon] = e; save(); render(); });
   else if (d.delrule) { delete S.rules[d.delrule]; save(); render(); }
 });
 document.addEventListener('visibilitychange', () => {
