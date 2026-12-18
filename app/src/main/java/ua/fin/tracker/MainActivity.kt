@@ -1238,7 +1238,8 @@ class MainActivity : Activity() {
             onDone("", orig, orig)
             return
         }
-        convert(v, curCode) { kop, _ -> onDone(curCode, orig, kop) }
+        // Валюта лишається валютою: курс не потрібен, мережа не використовується.
+        onDone(curCode, orig, 0L)
     }
 
     private fun cashDialog() {
