@@ -507,8 +507,8 @@ class MainActivity : Activity() {
         st.text = "Перевіряю…"
         Thread {
             try {
-                val accs = Mono.clientInfo(token)
-                runOnUiThread { pickAccount(token, accs) }
+                val info = Mono.info(token)
+                runOnUiThread { saveConnection(token, info) }
             } catch (e: Exception) {
                 runOnUiThread {
                     st.setTextColor(pal.red)
@@ -518,40 +518,24 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun pickAccount(token: String, all: List<Mono.Account>) {
-        val accs = all.filter { it.currency == 980 }
-        if (accs.isEmpty()) {
-            toast("Не знайшов гривневих карток у цьому акаунті")
-            return
-        }
-        if (accs.size == 1) {
-            saveConnection(token, accs[0])
-            return
-        }
-        val labels = accs.map { it.label() }.toTypedArray()
-        dlg()
-            .setTitle("Яку картку відстежувати?")
-            .setItems(labels) { _, i -> saveConnection(token, accs[i]) }
-            .setNegativeButton("Скасувати", null)
-            .show()
-    }
-
-    private fun saveConnection(token: String, acc: Mono.Account) {
+    private fun saveConnection(token: String, info: Mono.Info) {
         try {
             store.setMeta("token", Vault.encrypt(token))
         } catch (e: Exception) {
             toast("Не вдалося безпечно зберегти токен: " + (e.message ?: ""))
             return
         }
-        store.setMeta("account", acc.id)
-        store.setMeta("account_label", acc.label())
-        store.setMeta("card_balance", (acc.balance - acc.creditLimit).toString())
-        store.setMeta("last_ts", null)
+        val cnt = Sync.saveInfo(store, info)
+        if (cnt == 0) {
+            toast("Не знайшов карток у цьому акаунті")
+            return
+        }
+        store.setMeta("account", "all")
         store.setMeta("last_run", null)
         SyncJobService.schedule(this)
         askNotif(true)
         tab = "home"
-        status = "Завантажую виписку за 30 днів…"
+        status = "Завантажую виписки за 30 днів (картки по черзі, ~1 хв на кожну)…"
         render()
         Thread {
             val r = Sync.run(applicationContext, false, true)
@@ -650,7 +634,7 @@ class MainActivity : Activity() {
         top.addView(text("›", 20f, false, pal.sub))
         c.addView(top)
         c.addView(text(Fmt.money(bal), 17f, true))
-        if (!isCard) for (f in foreignCash()) c.addView(text(f, 15f, true))
+        for (f in (if (isCard) foreignCard() else foreignCash())) c.addView(text(f, 15f, true))
         if (n > 0) c.addView(text("Рахунків: $n", 11f, false, pal.sub))
         c.setOnClickListener {
             tab = src
@@ -665,6 +649,7 @@ class MainActivity : Activity() {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.addView(columnHeader(src))
+        if (src == "card") jarsCard(false)?.let { col.addView(it) }
         if (list.isEmpty()) {
             val t = text("Поки порожньо", 12f, false, pal.sub)
             t.setPadding(dp(4), 0, 0, 0)
@@ -726,7 +711,7 @@ class MainActivity : Activity() {
         val bc = card(18, 16)
         bc.addView(text("Усього", 13f, false, pal.sub))
         bc.addView(text(Fmt.money(bal), 30f, true))
-        if (!isCard) for (f in foreignCash()) bc.addView(text(f, 22f, true))
+        for (f in (if (isCard) foreignCard() else foreignCash())) bc.addView(text(f, 22f, true))
         if (isCard) bc.addView(text(store.meta("account_label") ?: "", 13f, false, pal.sub))
         if (!isCard) {
             val br = LinearLayout(this)
@@ -746,6 +731,27 @@ class MainActivity : Activity() {
             add(s)
         }
 
+        if (isCard) {
+            val banks = store.banks()
+            if (banks.isNotEmpty()) {
+                add(sectionTitle("Картки Monobank"))
+                for (b in banks) {
+                    val tail = if (b.pan.length >= 4) b.pan.takeLast(4) else b.type
+                    val cc = card(14, 12)
+                    val r = LinearLayout(this)
+                    r.orientation = LinearLayout.HORIZONTAL
+                    r.addView(text("💳 •••• " + tail + " · " + b.type, 15f, true), LinearLayout.LayoutParams(0, WRAP, 1f))
+                    r.addView(text(Fmt.cur(b.cur, b.bal - b.credit), 16f, true))
+                    cc.addView(r)
+                    if (b.credit > 0L) {
+                        val used = Math.max(0L, b.credit - b.bal)
+                        cc.addView(text("Кредитний ліміт " + Fmt.cur(b.cur, b.credit) + " · використано " + Fmt.cur(b.cur, used), 12f, false, pal.sub))
+                    }
+                    add(cc)
+                }
+            }
+            jarsCard(true)?.let { add(it) }
+        }
         add(sectionTitle("Рахунки"))
         val mainIcon = if (isCard) "💳" else "💵"
         if (isCard) {
@@ -919,6 +925,19 @@ class MainActivity : Activity() {
         val big = text(Fmt.money(cardBal + cashBal), 34f, true, Color.WHITE)
         big.setPadding(0, dp(2), 0, dp(8))
         c.addView(big)
+        for (cur in listOf("USD", "EUR")) {
+            val v = store.cardIn(cur)
+            if (v != 0L) c.addView(text(Fmt.cur(cur, v), 18f, true, Color.WHITE))
+        }
+        val jars = store.jars()
+        if (jars.isNotEmpty()) {
+            val parts = ArrayList<String>()
+            for (cur in listOf("", "USD", "EUR")) {
+                val sum = jars.filter { it.cur == cur }.sumOf { it.bal }
+                if (jars.any { it.cur == cur }) parts.add(Fmt.cur(cur, sum))
+            }
+            c.addView(text("🏺 Накопичення в банках: " + parts.joinToString(" · "), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
+        }
         val subAll = store.subTotal("card") + store.subTotal("cash")
         if (subAll > 0L) {
             c.addView(text("З них на додаткових рахунках: " + Fmt.money(subAll), 13f, false, Themes.withAlpha(Color.WHITE, 220)))
@@ -1213,6 +1232,37 @@ class MainActivity : Activity() {
 
     private fun currencyOf(g: RadioGroup): String =
         (g.findViewById<RadioButton>(g.checkedRadioButtonId)?.tag as? String) ?: "UAH"
+
+    /** Залишки на картках у $ і € (лише ненульові), як текст. */
+    private fun foreignCard(): List<String> {
+        val out = ArrayList<String>()
+        for (cur in listOf("USD", "EUR")) {
+            val v = store.cardIn(cur)
+            if (v != 0L) out.add(Fmt.cur(cur, v))
+        }
+        return out
+    }
+
+    /** Накопичення (банки Monobank): блок під карткою. big = докладніше, з ціллю. */
+    private fun jarsCard(big: Boolean): View? {
+        val jars = store.jars()
+        if (jars.isEmpty()) return null
+        val c = card(12, 10)
+        c.addView(text("🏺 Накопичення", if (big) 15f else 13f, true, pal.sub))
+        for (j in jars) {
+            val r = LinearLayout(this)
+            r.orientation = LinearLayout.VERTICAL
+            r.setPadding(0, dp(4), 0, dp(2))
+            r.addView(text(j.title, 13f, false))
+            r.addView(text(Fmt.cur(j.cur, j.bal), 15f, true))
+            if (j.goal > 0L) {
+                val pct = Math.min(100L, j.bal * 100 / j.goal)
+                r.addView(text("Ціль " + Fmt.cur(j.cur, j.goal) + " · " + pct + "%", 11f, false, pal.sub))
+            }
+            c.addView(r)
+        }
+        return c
+    }
 
     /** Залишки готівки в $ і € (лише ненульові), як текст. */
     private fun foreignCash(): List<String> {
@@ -1709,6 +1759,7 @@ class MainActivity : Activity() {
                 for (k in listOf("token", "account", "account_label", "last_ts", "last_run", "card_balance")) {
                     store.setMeta(k, null)
                 }
+                store.saveBanks(emptyList(), emptyList())
                 SyncJobService.cancel(this)
                 render()
             }

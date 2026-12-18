@@ -15,6 +15,12 @@ class Sub(
     val cur: String = ""
 )
 
+/** Картка чи рахунок Monobank. cur: "" (гривня), "USD", "EUR". bal і credit в копійках/центах. */
+class Bank(val id: String, val cur: String, val bal: Long, val credit: Long, val pan: String, val type: String)
+
+/** Банка (накопичення) Monobank. */
+class JarInfo(val id: String, val title: String, val cur: String, val bal: Long, val goal: Long)
+
 class Tx(
     val n: Long,
     val id: String,
@@ -28,7 +34,7 @@ class Tx(
 )
 
 /** Уся локальна база: операції, категорії, правила, налаштування. Суми - в копійках. */
-class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 5) {
+class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 6) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -41,6 +47,8 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 5) {
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
         db.execSQL(SUB_TABLE)
         db.execSQL(SUB_CUR)
+        db.execSQL(BANK_TABLE)
+        db.execSQL(JAR_TABLE)
         for ((name, icon) in DEFAULT_ICONS) {
             db.execSQL("INSERT INTO categories(name, icon) VALUES(?,?)", arrayOf<Any?>(name, icon))
         }
@@ -49,6 +57,10 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 5) {
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 3) db.execSQL(SUB_TABLE)
         if (oldVersion < 5) db.execSQL(SUB_CUR)
+        if (oldVersion < 6) {
+            db.execSQL(BANK_TABLE)
+            db.execSQL(JAR_TABLE)
+        }
         if (oldVersion < 4) {
             db.execSQL("ALTER TABLE tx ADD COLUMN cur TEXT NOT NULL DEFAULT ''")
             db.execSQL("ALTER TABLE tx ADD COLUMN orig INTEGER NOT NULL DEFAULT 0")
@@ -115,7 +127,59 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 5) {
         }
     }
 
-    fun cardBalance(): Long = meta("card_balance")?.toLongOrNull() ?: 0L
+    fun cardBalance(): Long = if (bankCount() > 0) cardIn("") else (meta("card_balance")?.toLongOrNull() ?: 0L)
+
+    // ---------- картки й банки Monobank ----------
+    fun bankCount(): Int = readableDatabase.rawQuery("SELECT COUNT(*) FROM bank_accounts", null).use { c ->
+        if (c.moveToFirst()) c.getInt(0) else 0
+    }
+
+    /** Власні кошти на картках у валюті: баланс мінус кредитний ліміт. */
+    fun cardIn(cur: String): Long {
+        return readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(bal - credit),0) FROM bank_accounts WHERE cur=?", arrayOf(cur)
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+    }
+
+    fun banks(): List<Bank> {
+        val out = ArrayList<Bank>()
+        readableDatabase.rawQuery("SELECT id, cur, bal, credit, pan, type FROM bank_accounts ORDER BY cur, id", null).use { c ->
+            while (c.moveToNext()) out.add(Bank(c.getString(0), c.getString(1), c.getLong(2), c.getLong(3), c.getString(4), c.getString(5)))
+        }
+        return out
+    }
+
+    fun jars(): List<JarInfo> {
+        val out = ArrayList<JarInfo>()
+        readableDatabase.rawQuery("SELECT id, title, cur, bal, goal FROM jars ORDER BY cur, title", null).use { c ->
+            while (c.moveToNext()) out.add(JarInfo(c.getString(0), c.getString(1), c.getString(2), c.getLong(3), c.getLong(4)))
+        }
+        return out
+    }
+
+    fun saveBanks(banks: List<Bank>, jars: List<JarInfo>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("DELETE FROM bank_accounts")
+            db.execSQL("DELETE FROM jars")
+            for (b in banks) {
+                db.execSQL(
+                    "INSERT INTO bank_accounts(id, cur, bal, credit, pan, type) VALUES(?,?,?,?,?,?)",
+                    arrayOf<Any?>(b.id, b.cur, b.bal, b.credit, b.pan, b.type)
+                )
+            }
+            for (j in jars) {
+                db.execSQL(
+                    "INSERT INTO jars(id, title, cur, bal, goal) VALUES(?,?,?,?,?)",
+                    arrayOf<Any?>(j.id, j.title, j.cur, j.bal, j.goal)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     fun cashBalance(): Long {
         return readableDatabase.rawQuery("SELECT COALESCE(SUM(amount),0) FROM tx WHERE source='cash'", null).use { c ->
@@ -336,6 +400,13 @@ class Store(ctx: Context) : SQLiteOpenHelper(ctx, "finance.db", null, 5) {
 
     companion object {
         const val CORRECTION = "Корекція готівки"
+
+        private const val BANK_TABLE = "CREATE TABLE IF NOT EXISTS bank_accounts(id TEXT PRIMARY KEY, " +
+            "cur TEXT NOT NULL DEFAULT '', bal INTEGER NOT NULL DEFAULT 0, credit INTEGER NOT NULL DEFAULT 0, " +
+            "pan TEXT NOT NULL DEFAULT '', type TEXT NOT NULL DEFAULT '')"
+
+        private const val JAR_TABLE = "CREATE TABLE IF NOT EXISTS jars(id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', " +
+            "cur TEXT NOT NULL DEFAULT '', bal INTEGER NOT NULL DEFAULT 0, goal INTEGER NOT NULL DEFAULT 0)"
 
         private const val SUB_CUR = "ALTER TABLE accounts ADD COLUMN cur TEXT NOT NULL DEFAULT ''"
 

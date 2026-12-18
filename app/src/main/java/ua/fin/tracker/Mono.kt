@@ -21,6 +21,18 @@ object Mono {
         fun label(): String = "💳 •••• " + masked.takeLast(4) + " · " + type
     }
 
+    class Jar(val id: String, val title: String, val currency: Int, val balance: Long, val goal: Long)
+
+    class Info(val accounts: List<Account>, val jars: List<Jar>)
+
+    /** "" - гривня, "USD", "EUR"; null - інша валюта, її не відстежуємо. */
+    fun curOf(code: Int): String? = when (code) {
+        980 -> ""
+        840 -> "USD"
+        978 -> "EUR"
+        else -> null
+    }
+
     class RawTx(val id: String, val time: Long, val amount: Long, val description: String)
 
     private fun get(path: String, token: String): String {
@@ -40,8 +52,17 @@ object Mono {
         }
     }
 
-    fun clientInfo(token: String): List<Account> {
-        val arr = JSONObject(get("/personal/client-info", token)).getJSONArray("accounts")
+    fun clientInfo(token: String): List<Account> = info(token).accounts
+
+    fun info(token: String): Info {
+        val root = JSONObject(get("/personal/client-info", token))
+        val arr = root.optJSONArray("accounts") ?: JSONArray()
+        val jarArr = root.optJSONArray("jars") ?: JSONArray()
+        val jars = ArrayList<Jar>()
+        for (i in 0 until jarArr.length()) {
+            val j = jarArr.getJSONObject(i)
+            jars.add(Jar(j.getString("id"), j.optString("title", "Банка"), j.optInt("currencyCode", 980), j.optLong("balance", 0L), j.optLong("goal", 0L)))
+        }
         val out = ArrayList<Account>()
         for (i in 0 until arr.length()) {
             val a = arr.getJSONObject(i)
@@ -58,7 +79,7 @@ object Mono {
                 )
             )
         }
-        return out
+        return Info(out, jars)
     }
 
     fun statement(token: String, account: String, from: Long, to: Long): List<RawTx> {

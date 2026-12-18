@@ -104,4 +104,32 @@ class CurrencyTest {
         assertEquals(0L, store.subTotal("cash"))
         assertEquals(10_000L, store.subTotalIn("cash", "EUR"))
     }
+
+    @Test
+    fun allCardsAndJarsAreTracked() {
+        store.saveBanks(
+            listOf(
+                Bank("a1", "", 1_000_000, 0, "5375411234", "black"),
+                Bank("a2", "", 200_000, 500_000, "4441119999", "platinum"), // кредитка: власних -3000 ₴
+                Bank("a3", "USD", 30_000, 0, "4441110001", "white")
+            ),
+            listOf(JarInfo("j1", "На відпустку", "", 500_000, 2_000_000), JarInfo("j2", "Подушка", "USD", 100_000, 0))
+        )
+        assertEquals(3, store.bankCount())
+        assertEquals(1_000_000L + 200_000L - 500_000L, store.cardIn(""))
+        assertEquals(store.cardIn(""), store.cardBalance())
+        assertEquals(30_000L, store.cardIn("USD"))
+        assertEquals(0L, store.cardIn("EUR"))
+        assertEquals(2, store.jars().size)
+        assertEquals(100_000L, store.jars().first { it.cur == "USD" }.bal)
+        store.saveBanks(emptyList(), emptyList())
+        assertEquals(0, store.bankCount())
+    }
+
+    @Test
+    fun foreignCardOperationStaysInItsCurrency() {
+        val n = store.addTx("m1", System.currentTimeMillis() / 1000, "card", 0L, "Netflix", "", "USD", -1_500)
+        assertEquals("−15 $", Fmt.tx(store.get(n)!!))
+        assertEquals(0L, store.spentBy("card", since))
+    }
 }

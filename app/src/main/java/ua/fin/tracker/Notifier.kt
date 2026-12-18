@@ -34,7 +34,7 @@ object Notifier {
             val cat = if (t.category.isEmpty()) "Обери категорію у застосунку" else "Категорія: " + Fmt.disp(t.category)
             val n = Notification.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle(icon + " " + Fmt.signed(t.amount) + " · " + t.descr)
+                .setContentTitle(icon + " " + Fmt.tx(t) + " · " + t.descr)
                 .setContentText(cat)
                 .setContentIntent(pi)
                 .setAutoCancel(true)
